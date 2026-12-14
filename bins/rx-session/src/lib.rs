@@ -409,8 +409,6 @@ impl SessionSettings {
         if !self.gtk_csd {
             std::env::set_var("MOZ_GTK_TITLEBAR_DECORATION", "system");
         }
-        std::env::set_var("SSH_ASKPASS", "rx-askpass");
-        std::env::set_var("SUDO_ASKPASS", "rx-askpass");
         std::env::set_var("XKB_DEFAULT_LAYOUT", self.kb_layout.as_str());
         if !self.kb_variant.is_empty() {
             std::env::set_var("XKB_DEFAULT_VARIANT", self.kb_variant.as_str());
