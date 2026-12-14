@@ -164,6 +164,10 @@ pub fn run_main() {
         None
     };
 
+    if std::env::var_os("ARENADE_SMOKE_LOG").is_none() {
+        spawn_logind_lock_listener();
+    }
+
     let _control_server = core_ui::control::default_control_socket_path().and_then(|sock_path| {
         let inspect_line = format!(
             "OK modules=power:{},net:{},audio:{},mount:{},polkit:{},globalkeys:{} schema={}",
@@ -336,6 +340,95 @@ pub fn run_main() {
             }
         }
     }
+}
+
+fn acquire_sleep_inhibitor(
+    manager: &zbus::blocking::Proxy<'_>,
+) -> Option<zbus::zvariant::OwnedFd> {
+    manager
+        .call(
+            "Inhibit",
+            &(
+                "sleep",
+                "ArenaDE",
+                "Lock screen before suspend or hibernate",
+                "delay",
+            ),
+        )
+        .ok()
+}
+
+fn spawn_logind_lock_listener() {
+    let _ = std::thread::Builder::new()
+        .name("rx-logind-lock".into())
+        .spawn(|| {
+            let Ok(conn) = zbus::blocking::Connection::system() else {
+                return;
+            };
+            let Ok(manager) = zbus::blocking::Proxy::new(
+                &conn,
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+            ) else {
+                return;
+            };
+
+            let mut sleep_inhibitor = acquire_sleep_inhibitor(&manager);
+            let session_path: Option<zbus::zvariant::OwnedObjectPath> =
+                manager.call("GetSessionByPID", &(std::process::id(),)).ok();
+
+            if let Ok(dbus) = zbus::blocking::fdo::DBusProxy::new(&conn) {
+                let _ = dbus.inner().call_method(
+                    "AddMatch",
+                    &(
+                        "type='signal',sender='org.freedesktop.login1',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'",
+                    ),
+                );
+                if let Some(ref path) = session_path {
+                    let rule = format!(
+                        "type='signal',sender='org.freedesktop.login1',interface='org.freedesktop.login1.Session',member='Lock',path='{}'",
+                        path.as_str()
+                    );
+                    let _ = dbus.inner().call_method("AddMatch", &(rule,));
+                }
+            }
+
+            let mut last_lock: Option<Instant> = None;
+            let mut trigger_lock = || {
+                let now = Instant::now();
+                if last_lock.is_some_and(|prev| now.duration_since(prev) < Duration::from_secs(1)) {
+                    return;
+                }
+                last_lock = Some(now);
+                let _ = core_ui::config::spawn_screen_locker();
+            };
+
+            for msg in zbus::blocking::MessageIterator::from(&conn).flatten() {
+                let header = msg.header();
+                let member = header.member().map(|m| m.as_str());
+                let iface = header.interface().map(|i| i.as_str());
+                match (iface, member) {
+                    (Some("org.freedesktop.login1.Manager"), Some("PrepareForSleep")) => {
+                        if let Ok(going_to_sleep) = msg.body().deserialize::<bool>() {
+                            if going_to_sleep {
+                                trigger_lock();
+                                if sleep_inhibitor.is_some() {
+                                    std::thread::sleep(Duration::from_millis(300));
+                                    sleep_inhibitor = None;
+                                }
+                            } else {
+                                sleep_inhibitor = acquire_sleep_inhibitor(&manager);
+                            }
+                        }
+                    }
+                    (Some("org.freedesktop.login1.Session"), Some("Lock")) => {
+                        trigger_lock();
+                    }
+                    _ => {}
+                }
+            }
+        });
 }
 
 #[cfg(test)]

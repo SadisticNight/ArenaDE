@@ -33,7 +33,7 @@ pub struct LockSession {
 
 impl LockSession {
     pub fn new(width: u32, height: u32, greeter_mode: bool) -> Self {
-        let config = core_ui::ArenaConfig::load_or_default();
+        let config = core_ui::lock_appearance::load_lock_config(greeter_mode);
         let saver = make_screensaver(&config, width, height);
         let username = if greeter_mode {
             first_human_user().unwrap_or_else(current_username)

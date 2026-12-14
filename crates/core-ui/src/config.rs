@@ -1390,13 +1390,17 @@ impl ArenaConfig {
         F: FnOnce(&mut Self),
     {
         let path = Self::config_path().ok_or_else(config_path_error)?;
-        Self::update_in_place(&path, mutate)
+        let cfg = Self::update_in_place(&path, mutate)?;
+        let _ = crate::lock_appearance::sync_greeter_appearance(&cfg);
+        Ok(cfg)
     }
 
     /// Writes this configuration to the active `config.toml` atomically, creating parent directories.
     pub fn save(&self) -> Result<PathBuf, String> {
         let path = Self::config_path().ok_or_else(config_path_error)?;
-        self.save_to_path(&path)
+        let saved = self.save_to_path(&path)?;
+        let _ = crate::lock_appearance::sync_greeter_appearance(self);
+        Ok(saved)
     }
 
     /// Parses key/value pairs from a TOML-like configuration string into [`ArenaConfig`].

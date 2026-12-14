@@ -71,7 +71,7 @@ start_labwc() {
     if [ -d /sys/module/vmwgfx ]; then
         export WLR_RENDERER="${WLR_RENDERER:-pixman}"
     fi
-    exec labwc -s "$HOME/.local/bin/rx-session"
+    exec labwc -S "$HOME/.local/bin/rx-session"
 }
 
 start_cosmic() {

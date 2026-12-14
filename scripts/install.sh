@@ -278,9 +278,12 @@ if [ "$USER_ONLY" -eq 0 ]; then
     fi
     $SUDO install -d /usr/local/share/arenade/lock-avatars
     $SUDO install -m644 "$ROOT_DIR"/assets/icons/lock-avatars/256x256/*.png /usr/local/share/arenade/lock-avatars/
-    if [ -x /usr/local/bin/rx-dm ]; then
+    GREETER_OWNER="${SUDO_USER:-$(id -un)}"
+    $SUDO install -d -m755 -o "$GREETER_OWNER" /usr/local/share/arenade/greeter
+    if [ -x /usr/local/bin/rx-dm ] || [ -f /etc/greetd/config.toml ]; then
         $SUDO install -m755 "$ROOT_DIR/target/release/arenade" /usr/local/bin/rx-dm
     fi
+    "$BIN_DIR/rx-dm" --sync-greeter >/dev/null 2>&1 || true
     $SUDO mkdir -p /usr/local/bin /usr/share/wayland-sessions
     $SUDO tee /usr/local/bin/arenade-session >/dev/null << 'EOF'
 #!/bin/sh

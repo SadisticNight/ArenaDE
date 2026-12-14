@@ -898,6 +898,7 @@ struct SessionSupervisor {
     autostart_children: Vec<Child>,
     last_cfg_mtime: Option<SystemTime>,
     last_cfg_check: Instant,
+    exited_by_stop_flag: bool,
 }
 
 impl SessionSupervisor {
@@ -914,7 +915,12 @@ impl SessionSupervisor {
             autostart_children: Vec::new(),
             last_cfg_mtime: None,
             last_cfg_check: Instant::now(),
+            exited_by_stop_flag: false,
         }
+    }
+
+    fn exited_by_stop_flag(&self) -> bool {
+        self.exited_by_stop_flag
     }
 
     fn sync_autostart_from_disk(&mut self) {
@@ -1063,6 +1069,7 @@ impl SessionSupervisor {
         let stop_flag = stop_flag_path();
         if stop_flag.exists() {
             let _ = std::fs::remove_file(stop_flag);
+            self.exited_by_stop_flag = true;
             return false;
         }
         if now.saturating_duration_since(self.last_cfg_check) >= Duration::from_secs(1) {
@@ -1226,7 +1233,16 @@ pub fn run_main() {
             break;
         }
     }
+    let explicit_logout = sup.exited_by_stop_flag();
     sup.terminate_all();
+    if explicit_logout && std::env::var_os("LABWC_PID").is_some_and(|v| !v.is_empty()) {
+        let _ = Command::new("labwc")
+            .arg("--exit")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
 }
 
 #[cfg(test)]

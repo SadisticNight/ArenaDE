@@ -28,6 +28,14 @@ fn detect_backend() -> Result<DisplayBackend, String> {
 }
 
 pub fn run_main() {
+    if core_arena::applet_args().any(|arg| arg == "--sync-greeter") {
+        let cfg = core_ui::ArenaConfig::load_or_default();
+        if let Err(err) = core_ui::lock_appearance::sync_greeter_appearance(&cfg) {
+            eprintln!("rx-dm: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if core_arena::applet_args().any(|arg| arg == "--x11-client") {
         if let Err(err) = auth::run_x11_client() {
             eprintln!("rx-dm: {err}");
