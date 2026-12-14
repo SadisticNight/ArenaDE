@@ -366,7 +366,7 @@ pub fn sync_greeter_appearance_to_dir(cfg: &ArenaConfig, dir: &Path) -> Result<(
     )?;
 
     let shared_cfg = ArenaConfig {
-        theme: cfg.theme.clone(),
+        theme: cfg.theme,
         theme_preset: cfg.theme_preset,
         lock_appearance: shared_lock,
         ..ArenaConfig::default()

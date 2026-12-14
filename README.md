@@ -4,11 +4,17 @@ Entorno de escritorio Wayland escrito en Rust, con componentes nativos y un bina
 
 ## Requisitos
 
-- Linux con Wayland, KWin (`kwin_wayland`) y Xwayland.
+- Linux con Wayland (`labwc >= 0.20.3` o `kwin_wayland`) y Xwayland. Versiones anteriores como `labwc 0.9.x` (por ejemplo, en repositorios por defecto de Ubuntu) rompen los clics del panel/menú y las claves del tema Fluent; si se detectan, `arenade-start` avisa y hace fallback a `kwin_wayland` cuando está instalado.
 - Rust y Cargo compatibles con las dependencias fijadas en `Cargo.lock`.
 - Herramientas de compilación, `pkg-config` y bibliotecas de desarrollo de xkbcommon.
 - D-Bus y systemd de usuario para la verificación con límites de recursos.
 - Servicios del sistema según las funciones utilizadas: NetworkManager, BlueZ, UDisks2, polkit y audio compatible con PulseAudio.
+
+En Ubuntu / Debian puedes instalar las dependencias base con:
+
+```sh
+sudo apt install -y build-essential pkg-config libxkbcommon-dev labwc grim wl-clipboard xwayland
+```
 
 La configuración de Cargo utiliza `target-cpu=native`: los binarios se optimizan para la CPU que los compila. Para distribuir binarios a otros equipos, revisa esta opción.
 
@@ -33,6 +39,8 @@ Para registrar además la sesión Wayland en el sistema:
 ```sh
 ./scripts/install.sh --no-build
 ```
+
+Puedes fijar el compositor inicial si no existe `~/.config/arenade/config.toml` pasando `--wm=labwc` o `--wm=kwin_wayland`. Al iniciar sesión desde LightDM/SDDM/greetd, la salida de arranque se guarda en `~/.local/state/arenade/session.log`.
 
 Este último comando utiliza `sudo` para registrar archivos del sistema. Guarda tu trabajo antes de probar una nueva sesión de escritorio.
 

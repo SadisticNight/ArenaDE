@@ -204,13 +204,28 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn is_legacy_x11_screenshot_cmd(cmd: &str) -> bool {
+    let first = cmd.split_whitespace().next().unwrap_or("");
+    let bin = first.rsplit('/').next().unwrap_or(first);
+    matches!(
+        bin,
+        "screengrab"
+            | "lximage-qt"
+            | "xfce4-screenshooter"
+            | "scrot"
+            | "flameshot"
+            | "gnome-screenshot"
+            | "spectacle"
+    )
+}
+
 fn render_labwc_keyboard_xml(existing: &str, entries: &[ShortcutEntry]) -> String {
     let mut block = String::from("  <keyboard>\n    <default/>\n");
     for entry in entries {
         if !entry.enabled {
             continue;
         }
-        let Some(cmd) = resolve_command_for_entry(entry) else {
+        let Some(mut cmd) = resolve_command_for_entry(entry) else {
             continue;
         };
         if is_meta(&entry.combo) {
@@ -226,11 +241,19 @@ fn render_labwc_keyboard_xml(existing: &str, entries: &[ShortcutEntry]) -> Strin
         if key.is_empty() {
             continue;
         }
+        if key == "Print" && is_legacy_x11_screenshot_cmd(&cmd) {
+            cmd = "rx-shot".to_string();
+        }
         block.push_str(&format!(
             "    <keybind key=\"{}\">\n      <action name=\"Execute\" command=\"{}\"/>\n    </keybind>\n",
             xml_escape(&key),
             xml_escape(&cmd),
         ));
+    }
+    if !block.contains("key=\"Print\"") {
+        block.push_str(
+            "    <keybind key=\"Print\">\n      <action name=\"Execute\" command=\"rx-shot\"/>\n    </keybind>\n",
+        );
     }
     if !block.contains("key=\"W-z\"") {
         block.push_str(
@@ -259,31 +282,33 @@ fn render_labwc_keyboard_xml(existing: &str, entries: &[ShortcutEntry]) -> Strin
     block.push_str("  </keyboard>\n");
 
     if existing.trim().is_empty() {
-        return format!(
-            "<?xml version=\"1.0\"?>\n<openbox_config xmlns=\"http://openbox.org/3.4/rc\">\n{block}</openbox_config>\n"
-        );
+        return format!("<?xml version=\"1.0\"?>\n<labwc_config>\n{block}</labwc_config>\n");
     }
     if let (Some(start), Some(end_rel)) =
         (existing.find("<keyboard>"), existing.find("</keyboard>"))
     {
-        let end = end_rel + "</keyboard>".len();
-        let mut out = String::with_capacity(existing.len() + block.len());
-        out.push_str(&existing[..start]);
-        out.push_str(block.trim_end_matches('\n'));
-        out.push_str(&existing[end..]);
-        return out;
+        if start < end_rel {
+            let end = end_rel + "</keyboard>".len();
+            let mut out = String::with_capacity(existing.len() + block.len());
+            out.push_str(&existing[..start]);
+            out.push_str(block.trim_end_matches('\n'));
+            out.push_str(&existing[end..]);
+            return out;
+        }
     }
-    if let Some(close_idx) = existing
-        .rfind("</labwc_config>")
-        .or_else(|| existing.rfind("</openbox_config>"))
-    {
-        let mut out = String::with_capacity(existing.len() + block.len());
-        out.push_str(&existing[..close_idx]);
-        out.push_str(&block);
-        out.push_str(&existing[close_idx..]);
-        return out;
+    if !existing.contains("<keyboard>") {
+        if let Some(close_idx) = existing
+            .rfind("</labwc_config>")
+            .or_else(|| existing.rfind("</openbox_config>"))
+        {
+            let mut out = String::with_capacity(existing.len() + block.len());
+            out.push_str(&existing[..close_idx]);
+            out.push_str(&block);
+            out.push_str(&existing[close_idx..]);
+            return out;
+        }
     }
-    existing.to_string()
+    format!("<?xml version=\"1.0\"?>\n<labwc_config>\n{block}</labwc_config>\n")
 }
 
 fn render_kglobalshortcutsrc(existing: &str, entries: &[ShortcutEntry]) -> String {
@@ -1084,5 +1109,16 @@ mod tests {
         let xml = render_labwc_keyboard_xml("", &entries);
         assert!(xml.contains(r#"key="C-S-Escape""#));
         assert!(xml.contains(r#"command="rx-tasks""#));
+    }
+
+    #[test]
+    fn remaps_legacy_x11_print_tool_to_rx_shot_and_recovers_broken_xml() {
+        let entries = parse_shortcuts_conf("[Print.1]\nEnabled=true\nExec=screengrab -f\n");
+        let xml = render_labwc_keyboard_xml("<labwc_config><keyboard><broken", &entries);
+        assert!(xml.contains("</labwc_config>"));
+        assert!(xml.contains("</keyboard>"));
+        assert!(xml.contains(r#"key="Print""#));
+        assert!(xml.contains(r#"command="rx-shot""#));
+        assert!(!xml.contains("screengrab"));
     }
 }

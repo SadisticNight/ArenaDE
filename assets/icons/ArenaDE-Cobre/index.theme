@@ -1,7 +1,7 @@
 [Icon Theme]
 Name=ArenaDE Cobre
 Comment=Variante cobriza de PsychoDodo Sapphire
-Inherits=breeze-dark,breeze,hicolor
+Inherits=breeze-dark,breeze,Yaru,Adwaita,hicolor
 Directories=scalable/places,scalable/actions,scalable/mimetypes,scalable/devices,scalable/emblems,scalable/apps,32x32/apps,32x32/actions,22x22/status,scalable/status
 
 [scalable/places]

@@ -198,6 +198,7 @@ struct SessionSettings {
     browser: InlineStr<64>,
     terminal: InlineStr<64>,
     window_manager: InlineStr<32>,
+    window_manager_explicit: bool,
     gtk_csd: bool,
     gtk_overlay_scrolling: bool,
     mouse_left_handed: bool,
@@ -216,12 +217,13 @@ impl Default for SessionSettings {
             startup_sound_enabled: true,
             cursor_theme: InlineStr::from_str_truncate("capitaine-cursors"),
             cursor_size: 24,
-            gtk_theme: InlineStr::from_str_truncate("Adwaita:dark"),
+            gtk_theme: InlineStr::from_str_truncate("Arena-Dark"),
             qt_platform_theme: InlineStr::from_str_truncate("qt6ct:qt5ct"),
             browser: InlineStr::from_str_truncate("firefox"),
             terminal: InlineStr::from_str_truncate("rx-terminal"),
             window_manager: InlineStr::from_str_truncate("kwin_wayland"),
-            gtk_csd: false,
+            window_manager_explicit: false,
+            gtk_csd: true,
             gtk_overlay_scrolling: false,
             mouse_left_handed: false,
             mouse_accel: 0.0,
@@ -315,6 +317,7 @@ impl SessionSettings {
                 }
                 "window_manager" if !val.is_empty() => {
                     s.window_manager = InlineStr::from_str_truncate(val);
+                    s.window_manager_explicit = true;
                 }
                 "gtk_csd" => {
                     if let Some(b) = parse_bool_val(val) {
@@ -368,7 +371,10 @@ impl SessionSettings {
         s
     }
 
-    fn print_shell_exports(&self) {
+    fn render_shell_exports(&self, existing_wm: Option<&str>) -> String {
+        use core::fmt::Write as _;
+
+        let mut out = String::new();
         let pairs = [
             ("XCURSOR_THEME", self.cursor_theme.as_str().to_string()),
             ("XCURSOR_SIZE", self.cursor_size.to_string()),
@@ -380,7 +386,6 @@ impl SessionSettings {
             ("BROWSER", self.browser.as_str().to_string()),
             ("TERM", self.terminal.as_str().to_string()),
             ("TERMINAL", self.terminal.as_str().to_string()),
-            ("ARENADE_WM", self.window_manager.as_str().to_string()),
             ("GTK_CSD", if self.gtk_csd { "1" } else { "0" }.to_string()),
             (
                 "GTK_OVERLAY_SCROLLING",
@@ -389,8 +394,18 @@ impl SessionSettings {
         ];
         for (k, v) in pairs {
             let escaped = v.replace('\'', "'\\''");
-            println!("export {k}='{escaped}'");
+            let _ = writeln!(out, "export {k}='{escaped}'");
         }
+        if existing_wm.is_none_or(str::is_empty) && self.window_manager_explicit {
+            let escaped = self.window_manager.as_str().replace('\'', "'\\''");
+            let _ = writeln!(out, "export ARENADE_WM='{escaped}'");
+        }
+        out
+    }
+
+    fn print_shell_exports(&self) {
+        let existing_wm = std::env::var("ARENADE_WM").ok();
+        print!("{}", self.render_shell_exports(existing_wm.as_deref()));
     }
 
     fn apply_environment(&self) {
@@ -1313,6 +1328,7 @@ mod tests {
             autostart_children: Vec::new(),
             last_cfg_mtime: None,
             last_cfg_check: Instant::now(),
+            exited_by_stop_flag: false,
         };
         let mut arena = CycleArena::new();
         let t0 = Instant::now();
@@ -1340,6 +1356,7 @@ mod tests {
             autostart_children: Vec::new(),
             last_cfg_mtime: None,
             last_cfg_check: Instant::now(),
+            exited_by_stop_flag: false,
         };
         let mut arena = CycleArena::new();
         let t0 = Instant::now();
@@ -1560,5 +1577,26 @@ touchpad_disable_while_typing = true
 
         let s = SessionSettings::parse_toml("[session]\nwindow_manager = \"labwc\"\n");
         assert_eq!(s.window_manager.as_str(), "labwc");
+        assert!(s.window_manager_explicit);
+    }
+
+    #[test]
+    fn print_env_respects_existing_arenade_wm_and_implicit_default() {
+        let implicit = SessionSettings::default();
+        assert!(!implicit.window_manager_explicit);
+        assert!(!implicit
+            .render_shell_exports(None)
+            .contains("ARENADE_WM"));
+
+        let explicit = SessionSettings::parse_toml("[session]\nwindow_manager = \"kwin_wayland\"\n");
+        assert!(explicit
+            .render_shell_exports(None)
+            .contains("export ARENADE_WM='kwin_wayland'"));
+        assert!(explicit
+            .render_shell_exports(Some(""))
+            .contains("export ARENADE_WM='kwin_wayland'"));
+        assert!(!explicit
+            .render_shell_exports(Some("labwc"))
+            .contains("ARENADE_WM"));
     }
 }

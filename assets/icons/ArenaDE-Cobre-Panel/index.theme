@@ -1,0 +1,15 @@
+[Icon Theme]
+Name=ArenaDE Cobre Panel
+Comment=Iconos cobrizos del panel de ArenaDE
+Inherits=ArenaDE-Cobre,breeze-dark,breeze,Yaru,Adwaita,hicolor
+Directories=32x32/apps,22x22/status
+
+[32x32/apps]
+Size=32
+Context=Applications
+Type=Fixed
+
+[22x22/status]
+Size=22
+Context=Status
+Type=Fixed

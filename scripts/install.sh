@@ -6,14 +6,32 @@ cd "$ROOT_DIR"
 
 NO_BUILD=0
 USER_ONLY=0
-for arg in "$@"; do
-    case "$arg" in
+WM_CHOICE=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
         --no-build) NO_BUILD=1 ;;
         --user-only) USER_ONLY=1 ;;
+        --wm=*) WM_CHOICE="${1#--wm=}" ;;
+        --wm)
+            shift
+            if [ "$#" -eq 0 ]; then
+                echo "Error: --wm requiere un valor (ej. --wm=labwc o --wm=kwin_wayland)" >&2
+                exit 1
+            fi
+            WM_CHOICE="$1"
+            ;;
     esac
+    shift
 done
 
 if [ "$NO_BUILD" -eq 0 ] || [ ! -x "./target/release/arenade" ]; then
+    if command -v cc >/dev/null 2>&1; then
+        if ! printf 'int main(void){return 0;}\n' | cc -x c - -L"$ROOT_DIR/.sys-libs" -lxkbcommon -o /dev/null 2>/dev/null; then
+            echo "Error: falta libxkbcommon-dev para enlazar ArenaDE (-lxkbcommon)." >&2
+            echo "Instálalo primero con: sudo apt install -y libxkbcommon-dev" >&2
+            exit 1
+        fi
+    fi
     echo "=== [1/4] Compilando ArenaDE (release) ==="
     cargo build --workspace --release
 else
@@ -58,6 +76,59 @@ mkdir -p "$SOUND_DIR"
 for sound in 1 2 3 4; do
     install -m644 "$ROOT_DIR/SONIDO-STARTUP/Retro_1990s_$sound.wav" "$SOUND_DIR/"
 done
+
+# Install full ArenaDE-Cobre and ArenaDE-Cobre-Panel icon themes.
+ICON_THEME_BASE="${XDG_DATA_HOME:-$HOME/.local/share}/icons"
+mkdir -p "$ICON_THEME_BASE"
+for theme in ArenaDE-Cobre ArenaDE-Cobre-Panel; do
+    if [ -d "$ROOT_DIR/assets/icons/$theme" ]; then
+        rm -rf "$ICON_THEME_BASE/$theme"
+        cp -a "$ROOT_DIR/assets/icons/$theme" "$ICON_THEME_BASE/$theme"
+        rm -f "$ICON_THEME_BASE/$theme/icon-theme.cache" "$ICON_THEME_BASE/$theme/.icon-theme.cache"
+        if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -f -t "$ICON_THEME_BASE/$theme" >/dev/null 2>&1 || true
+        fi
+    fi
+done
+
+# Install bundled wallpapers.
+WALLPAPER_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/arenade/wallpapers"
+mkdir -p "$WALLPAPER_DIR"
+for wp in "$ROOT_DIR"/WALLPAPER/*.png; do
+    [ -f "$wp" ] && install -m644 "$wp" "$WALLPAPER_DIR/$(basename "$wp")"
+done
+
+# Seed initial config.toml if absent so first boot has wallpaper, icons, and GTK theme.
+CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/arenade/config.toml"
+if [ ! -e "$CONFIG_FILE" ]; then
+    mkdir -p "$(dirname "$CONFIG_FILE")"
+    DEFAULT_WP="$WALLPAPER_DIR/Arena0.png"
+    cat > "$CONFIG_FILE" << EOF
+# ArenaDE declarative configuration (~/.config/arenade/config.toml)
+
+schema_version = 1
+
+[theme]
+preset = "arena-dark"
+icon_theme = "ArenaDE-Cobre"
+
+[panel]
+panel_icon_theme = "ArenaDE-Cobre-Panel"
+
+[wallpaper]
+wallpaper_png = "$DEFAULT_WP"
+wallpaper_mode = "zoom"
+
+[session]
+gtk_theme = "Arena-Dark"
+gtk_csd = true
+EOF
+    if [ -n "$WM_CHOICE" ]; then
+        printf 'window_manager = "%s"\n' "$WM_CHOICE" >> "$CONFIG_FILE"
+    fi
+elif [ -n "$WM_CHOICE" ]; then
+    echo "Nota: $CONFIG_FILE ya existe; no se sobrescribió window_manager."
+fi
 if [ -f "./dist/arenade-start" ]; then
     cp -f "./dist/arenade-start" "$BIN_DIR/arenade-start"
     chmod +x "$BIN_DIR/arenade-start"
@@ -132,6 +203,9 @@ done
 # KWin matches screenshot permissions to the canonical executable path.
 ln -fT "$BIN_DIR/arenade" "$BIN_DIR/rx-panel"
 ln -fT "$BIN_DIR/arenade" "$BIN_DIR/rx-shot"
+
+# Sync GTK, Qt, Firefox, and labwc theme/rc.xml before first login.
+"$BIN_DIR/rx-config" --sync-theme >/dev/null 2>&1 || true
 
 echo "=== [3/4] Instalando lanzadores .desktop en ~/.local/share/applications ==="
 APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"

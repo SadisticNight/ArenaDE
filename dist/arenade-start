@@ -18,9 +18,23 @@ export NO_AT_BRIDGE=1
 export GTK_USE_PORTAL=1
 export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=0
 
+# Guardar log de sesión en disco para diagnóstico en logins reales (LightDM/SDDM/greetd)
+if [ -z "${ARENADE_SMOKE_LOG:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/arenade"
+    if mkdir -p "$STATE_DIR" 2>/dev/null; then
+        SESSION_LOG="$STATE_DIR/session.log"
+        exec >"$SESSION_LOG" 2>&1
+        printf '[arenade-start] %s ARENADE_WM=%s\n' "$(date -Is 2>/dev/null || date)" "${ARENADE_WM:-auto}"
+    fi
+fi
+
 # Cargar variables de sesión y apariencia desde Rust (ArenaConfig / rx-session)
+PRESET_ARENADE_WM="${ARENADE_WM:-}"
 if [ -x "$HOME/.local/bin/rx-session" ]; then
     eval "$("$HOME/.local/bin/rx-session" --print-env)"
+fi
+if [ -n "$PRESET_ARENADE_WM" ]; then
+    export ARENADE_WM="$PRESET_ARENADE_WM"
 fi
 
 # Asegurar configuración de xdg-desktop-portal (file pickers / screen-sharing Wayland)
@@ -67,7 +81,36 @@ start_kwin() {
     exec kwin_wayland --xwayland --no-lockscreen --exit-with-session "$HOME/.local/bin/rx-session"
 }
 
+labwc_version() {
+    labwc --version 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i ~ /^[0-9]+\.[0-9]+/) {print $i; exit}}'
+}
+
+labwc_is_supported() {
+    ver="$(labwc_version)"
+    [ -n "$ver" ] || return 1
+    major="$(printf '%s' "$ver" | cut -d. -f1 | tr -cd '0-9')"
+    minor="$(printf '%s' "$ver" | cut -d. -f2 | tr -cd '0-9')"
+    patch="$(printf '%s' "$ver" | cut -d. -f3 | tr -cd '0-9')"
+    major="${major:-0}"
+    minor="${minor:-0}"
+    patch="${patch:-0}"
+    if [ "$major" -gt 0 ]; then
+        return 0
+    fi
+    if [ "$minor" -gt 20 ]; then
+        return 0
+    fi
+    if [ "$minor" -eq 20 ] && [ "$patch" -ge 3 ]; then
+        return 0
+    fi
+    return 1
+}
+
 start_labwc() {
+    if ! labwc_is_supported; then
+        ver="$(labwc_version)"
+        echo "ArenaDE aviso: labwc ${ver:-desconocido} es anterior a 0.20.3; los clics en rx-panel/rx-menu y el tema Fluent requieren labwc >= 0.20.3 o kwin_wayland." >&2
+    fi
     if [ -d /sys/module/vmwgfx ]; then
         export WLR_RENDERER="${WLR_RENDERER:-pixman}"
     fi
@@ -125,12 +168,23 @@ if [ ! -d /sys/module/vmwgfx ]; then
 fi
 
 if command -v labwc >/dev/null 2>&1; then
-    start_labwc
+    if labwc_is_supported; then
+        start_labwc
+    fi
+    ver="$(labwc_version)"
+    echo "ArenaDE aviso: labwc ${ver:-desconocido} < 0.20.3; buscando compositor alternativo (cosmic-comp / kwin_wayland)..." >&2
+    if command -v cosmic-comp >/dev/null 2>&1; then
+        start_cosmic
+    elif command -v kwin_wayland >/dev/null 2>&1; then
+        start_kwin
+    else
+        start_labwc
+    fi
 elif command -v cosmic-comp >/dev/null 2>&1; then
     start_cosmic
 elif command -v kwin_wayland >/dev/null 2>&1; then
     start_kwin
 else
-    echo "ArenaDE error: instala 'labwc' o 'kwin-wayland' (sudo apt install -y labwc grim wl-clipboard)" >&2
+    echo "ArenaDE error: instala 'labwc' (>= 0.20.3) o 'kwin-wayland' (sudo apt install -y labwc grim wl-clipboard)" >&2
     exit 1
 fi

@@ -231,7 +231,7 @@ impl Default for ArenaConfig {
             menu_color: None,
             theme: Theme::lxqt_dark(),
             theme_preset: InlineStr::from_str_truncate("dark"),
-            icon_theme: InlineStr::from_str_truncate("la-capitaine-icon-theme"),
+            icon_theme: InlineStr::from_str_truncate("ArenaDE-Cobre"),
             font_family: InlineStr::from_str_truncate("Hack Nerd Font"),
             font_antialias: true,
             font_hinting: InlineStr::from_str_truncate("slight"),
@@ -239,7 +239,7 @@ impl Default for ArenaConfig {
             panel_height: 48,
             panel_position: InlineStr::from_str_truncate("bottom"),
             panel_icon_size: 32,
-            panel_icon_theme: InlineStr::new(),
+            panel_icon_theme: InlineStr::from_str_truncate("ArenaDE-Cobre-Panel"),
             panel_output: InlineStr::new(),
             panel_plugins: InlineStr::from_str_truncate(
                 "mainmenu,desktopswitch,quicklaunch,taskbar,backlight,cpuload,tray,kbindicator,clock,showdesktop",
@@ -283,7 +283,7 @@ impl Default for ArenaConfig {
             power_suspend_key_action: InlineStr::from_str_truncate("suspend"),
             cursor_theme: InlineStr::from_str_truncate("capitaine-cursors"),
             cursor_size: 24,
-            gtk_theme: InlineStr::from_str_truncate("Adwaita:dark"),
+            gtk_theme: InlineStr::from_str_truncate("Arena-Dark"),
             qt_platform_theme: InlineStr::from_str_truncate("qt6ct:qt5ct"),
             browser_cmd: InlineStr::from_str_truncate("firefox"),
             file_manager_cmd: InlineStr::from_str_truncate("rx-fm"),
@@ -297,7 +297,7 @@ impl Default for ArenaConfig {
                 "QT_QPA_PLATFORMTHEME=qt6ct:qt5ct;MOZ_ENABLE_WAYLAND=1",
             ),
             startup_sound_enabled: true,
-            gtk_csd: false,
+            gtk_csd: true,
             gtk_overlay_scrolling: false,
             mouse_left_handed: false,
             mouse_accel: 0.0,
@@ -2044,7 +2044,7 @@ impl ArenaConfig {
 
 [theme]
 preset = \"dark\"
-icon_theme = \"la-capitaine-icon-theme\"
+icon_theme = \"ArenaDE-Cobre\"
 bg_window = \"#212121\"
 bg_panel = \"#1b1b1b\"
 bg_widget = \"#2e2e2d\"
@@ -2071,7 +2071,7 @@ font_size = 14.0
 panel_height = 48
 panel_position = \"bottom\"
 panel_icon_size = 32
-panel_icon_theme = \"\"
+panel_icon_theme = \"ArenaDE-Cobre-Panel\"
 panel_output = \"\"
 panel_plugins = \"mainmenu,desktopswitch,quicklaunch,taskbar,backlight,cpuload,tray,kbindicator,clock,showdesktop\"
 quicklaunch = \"Archivos|rx-fm|system-file-manager;TArena|rx-terminal|rx-terminal;Firefox|firefox|firefox\"
@@ -2090,10 +2090,10 @@ suspend_timeout_mins = 15
 startup_sound_enabled = true
 cursor_theme = \"capitaine-cursors\"
 cursor_size = 24
-gtk_theme = \"Adwaita:dark\"
+gtk_theme = \"Arena-Dark\"
 qt_platform_theme = \"qt6ct:qt5ct\"
 browser = \"firefox\"
-gtk_csd = false
+gtk_csd = true
 gtk_overlay_scrolling = false
 
 [input]

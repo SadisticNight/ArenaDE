@@ -623,6 +623,178 @@ fn write_svg_set(
     Ok(())
 }
 
+fn xml_escape_attr(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn insert_before_labwc_close(xml: &str, block: &str) -> String {
+    if let Some(root_end) = xml
+        .rfind("</labwc_config>")
+        .or_else(|| xml.rfind("</openbox_config>"))
+    {
+        let close_tag = &xml[root_end..];
+        let prefix = xml[..root_end].trim_end();
+        format!("{prefix}\n{block}\n{close_tag}")
+    } else {
+        format!("<?xml version=\"1.0\"?>\n<labwc_config>\n{block}\n</labwc_config>\n")
+    }
+}
+
+fn is_valid_labwc_rc_xml(xml: &str) -> bool {
+    let has_root = matches!(
+        (xml.find("<labwc_config"), xml.rfind("</labwc_config>")),
+        (Some(open), Some(close)) if open < close
+    ) || matches!(
+        (xml.find("<openbox_config"), xml.rfind("</openbox_config>")),
+        (Some(open), Some(close)) if open < close
+    );
+    if !has_root {
+        return false;
+    }
+    for tag in [
+        "theme",
+        "keyboard",
+        "windowRules",
+        "core",
+        "desktops",
+        "libinput",
+    ] {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        if let Some(start) = xml.find(&open) {
+            let Some(rel_end) = xml[start..].find(&close) else {
+                return false;
+            };
+            if rel_end == 0 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn replace_or_insert_labwc_block(xml: &str, tag: &str, block: &str) -> String {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    if let Some(start) = xml.find(&open) {
+        if let Some(rel_end) = xml[start..].find(&close) {
+            let line_start = xml[..start].rfind('\n').map_or(0, |i| i + 1);
+            let end = start + rel_end + close.len();
+            let mut out = String::with_capacity(xml.len() + block.len());
+            out.push_str(&xml[..line_start]);
+            out.push_str(block);
+            out.push_str(&xml[end..]);
+            return out;
+        }
+    }
+    for self_close in [format!("<{tag}/>"), format!("<{tag} />")] {
+        if let Some(start) = xml.find(&self_close) {
+            let line_start = xml[..start].rfind('\n').map_or(0, |i| i + 1);
+            let end = start + self_close.len();
+            let mut out = String::with_capacity(xml.len() + block.len());
+            out.push_str(&xml[..line_start]);
+            out.push_str(block);
+            out.push_str(&xml[end..]);
+            return out;
+        }
+    }
+    insert_before_labwc_close(xml, block)
+}
+
+/// Ensures `labwc/rc.xml` configures the ArenaDE Fluent theme, client decorations,
+/// and CSD window rules while preserving `<keyboard>`, `<desktops>`, and `<libinput>`.
+pub fn ensure_labwc_rc_xml(
+    existing: &str,
+    tokens: &FluentWindowTokens,
+    font_family: &str,
+) -> String {
+    let mut xml = if existing.trim().is_empty() || !is_valid_labwc_rc_xml(existing) {
+        String::from("<?xml version=\"1.0\"?>\n<labwc_config>\n</labwc_config>\n")
+    } else {
+        existing.to_string()
+    };
+
+    if !xml.contains("<core>") && !xml.contains("<core ") {
+        xml = insert_before_labwc_close(
+            &xml,
+            "  <core>\n    <decoration>client</decoration>\n  </core>",
+        );
+    }
+
+    let font = if font_family.trim().is_empty() {
+        "Sans"
+    } else {
+        font_family.trim()
+    };
+    let font_escaped = xml_escape_attr(font);
+    let theme_block = format!(
+        "  <theme>\n    <name>{}</name>\n    <cornerRadius>{}</cornerRadius>\n    <keepBorder>no</keepBorder>\n    <dropShadows>yes</dropShadows>\n    <titlebar>\n      <layout>icon:iconify,max,close</layout>\n      <showTitle>yes</showTitle>\n    </titlebar>\n    <font name=\"{font_escaped}\" size=\"11\" />\n  </theme>",
+        tokens.theme_name, tokens.corner_radius
+    );
+    xml = replace_or_insert_labwc_block(&xml, "theme", &theme_block);
+
+    if !xml.contains("<windowRules>") {
+        let mut rules = String::from("  <windowRules>\n");
+        for ident in [
+            "*firefox*",
+            "*chromium*",
+            "*chrome*",
+            "*brave*",
+            "*vivaldi*",
+            "*code*",
+            "*discord*",
+            "*obsidian*",
+            "*spotify*",
+        ] {
+            use core::fmt::Write as _;
+            let _ = writeln!(
+                rules,
+                "    <windowRule identifier=\"{ident}\" serverDecoration=\"no\">\n      <action name=\"SetDecorations\" decorations=\"none\" />\n    </windowRule>"
+            );
+        }
+        rules.push_str("  </windowRules>");
+        xml = insert_before_labwc_close(&xml, &rules);
+    }
+
+    if !xml.contains("<keyboard>") && !xml.contains("<keyboard/>") {
+        let kb = "\
+  <keyboard>
+    <default/>
+    <keybind key=\"Super_L\" onRelease=\"yes\">
+      <action name=\"Execute\" command=\"rx-menu\"/>
+    </keybind>
+    <keybind key=\"Super_R\" onRelease=\"yes\">
+      <action name=\"Execute\" command=\"rx-menu\"/>
+    </keybind>
+    <keybind key=\"Print\">
+      <action name=\"Execute\" command=\"rx-shot\"/>
+    </keybind>
+    <keybind key=\"C-A-t\">
+      <action name=\"Execute\" command=\"rx-terminal\"/>
+    </keybind>
+    <keybind key=\"W-z\">
+      <action name=\"Execute\" command=\"rx-snap\"/>
+    </keybind>
+  </keyboard>";
+        xml = insert_before_labwc_close(&xml, kb);
+    }
+
+    if !xml.ends_with('\n') {
+        xml.push('\n');
+    }
+    xml
+}
+
 /// Synchronizes the ArenaDE Fluent theme (`labwc`, GTK3, GTK4, and Firefox) from Rust tokens.
 pub fn sync_fluent_theme_in(
     home_dir: &Path,
@@ -641,12 +813,20 @@ pub fn sync_fluent_theme_in(
     write_if_changed(&openbox_theme_dir.join("themerc"), &themerc)?;
     write_if_changed(&config_dir.join("labwc/themerc-override"), &themerc)?;
 
-    // 2. labwc/environment: ensure Wayland CSD for Firefox
+    // 2. labwc/environment & labwc/rc.xml
     let env_path = config_dir.join("labwc/environment");
     let env_prev = std::fs::read_to_string(&env_path).unwrap_or_default();
     let env_next = ensure_env_key(&env_prev, "MOZ_ENABLE_WAYLAND", "1");
     let env_next = ensure_env_key(&env_next, "MOZ_GTK_TITLEBAR_DECORATION", "client");
     write_if_changed(&env_path, &env_next)?;
+
+    let rc_path = config_dir.join("labwc/rc.xml");
+    let rc_prev = std::fs::read_to_string(&rc_path).unwrap_or_default();
+    if !rc_prev.trim().is_empty() && !is_valid_labwc_rc_xml(&rc_prev) {
+        let _ = write_if_changed(&config_dir.join("labwc/rc.xml.broken.bak"), &rc_prev);
+    }
+    let rc_next = ensure_labwc_rc_xml(&rc_prev, &tokens, cfg.font_family.as_str());
+    write_if_changed(&rc_path, &rc_next)?;
 
     // 3. GTK3 & GTK4 CSD stylesheets + vector SVGs
     let gtk_css_body = render_gtk_fluent_css(&tokens);
@@ -819,6 +999,12 @@ mod tests {
         assert!(env.contains("MOZ_ENABLE_WAYLAND=1"));
         assert!(env.contains("MOZ_GTK_TITLEBAR_DECORATION=client"));
 
+        let rc_xml = std::fs::read_to_string(cfg_dir.join("labwc/rc.xml")).unwrap();
+        assert!(rc_xml.contains("<name>ArenaDE-Fluent-Dark</name>"));
+        assert!(rc_xml.contains("<decoration>client</decoration>"));
+        assert!(rc_xml.contains("<windowRules>"));
+        assert!(rc_xml.contains("*firefox*"));
+
         let gtk3_css = std::fs::read_to_string(cfg_dir.join("gtk-3.0/gtk.css")).unwrap();
         assert!(gtk3_css.contains("@import 'colors.css';"));
         assert!(gtk3_css.contains("@import 'arenade-fluent.css';"));
@@ -843,7 +1029,47 @@ mod tests {
         assert_eq!(user_js_2.matches("browser.tabs.inTitlebar").count(), 1);
         let env_2 = std::fs::read_to_string(cfg_dir.join("labwc/environment")).unwrap();
         assert_eq!(env_2.matches("MOZ_GTK_TITLEBAR_DECORATION=").count(), 1);
+        let rc_xml_2 = std::fs::read_to_string(cfg_dir.join("labwc/rc.xml")).unwrap();
+        assert_eq!(rc_xml_2.matches("<theme>").count(), 1);
+        assert_eq!(rc_xml_2.matches("<windowRules>").count(), 1);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ensure_labwc_rc_xml_preserves_keyboard_and_libinput() {
+        let existing = "\
+<?xml version=\"1.0\"?>
+<labwc_config>
+  <theme/>
+  <keyboard>
+    <default/>
+  </keyboard>
+  <libinput>
+    <device category=\"touchpad\">
+      <tap>yes</tap>
+    </device>
+  </libinput>
+</labwc_config>
+";
+        let tokens = FluentWindowTokens::dark();
+        let updated = ensure_labwc_rc_xml(existing, &tokens, "Hack Nerd Font");
+        assert!(updated.contains("<name>ArenaDE-Fluent-Dark</name>"));
+        assert!(updated.contains("<font name=\"Hack Nerd Font\" size=\"11\" />"));
+        assert!(updated.contains("<keyboard>\n    <default/>\n  </keyboard>"));
+        assert!(updated.contains("<tap>yes</tap>"));
+        assert_eq!(updated.matches("<theme>").count(), 1);
+    }
+
+    #[test]
+    fn ensure_labwc_rc_xml_repairs_broken_xml_and_adds_wayland_shortcuts() {
+        let broken = "<labwc_config>\n  <keyboard>\n    <keybind key=\"Print\">\n";
+        let tokens = FluentWindowTokens::dark();
+        let repaired = ensure_labwc_rc_xml(broken, &tokens, "Sans");
+        assert!(is_valid_labwc_rc_xml(&repaired));
+        assert!(repaired.contains("<name>ArenaDE-Fluent-Dark</name>"));
+        assert!(repaired.contains("<windowRules>"));
+        assert!(repaired.contains(r#"key="Print""#));
+        assert!(repaired.contains(r#"command="rx-shot""#));
     }
 }
