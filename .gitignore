@@ -7,6 +7,7 @@
 
 # Capturas y referencias privadas de desarrollo
 /EJEMPLOS/
+/AGENTS.md
 
 # Credenciales y configuración privada
 .env
