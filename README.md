@@ -36,7 +36,7 @@ Para registrar además la sesión Wayland en el sistema:
 
 Este último comando utiliza `sudo` para registrar archivos del sistema. Guarda tu trabajo antes de probar una nueva sesión de escritorio.
 
-Consulta [ARCHITECTURE.md](ARCHITECTURE.md), [AGENTS.md](AGENTS.md), [la documentación de la terminal](bins/rx-terminal/README.md) y [las notas de VirtualBox](VIRTUALBOX.md).
+Consulta [ARCHITECTURE.md](ARCHITECTURE.md), [la documentación de la terminal](bins/rx-terminal/README.md) y [las notas de VirtualBox](VIRTUALBOX.md).
 
 ## Contenido del repositorio
 
