@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Usuarios y Grupos
+Comment=Administrar usuarios y grupos del sistema
+Exec=rx-admin-user
+Icon=system-users
+Categories=Settings;System;
+NoDisplay=false

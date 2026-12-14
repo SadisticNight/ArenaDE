@@ -1,0 +1,94 @@
+[workspace]
+resolver = "2"
+exclude = ["vendor/vt100"]
+members = [
+    "crates/core-arena",
+    "crates/core-ui",
+    "crates/core-material",
+    "bins/rx-material",
+    "bins/rx-power",
+    "bins/rx-net",
+    "bins/rx-leave",
+    "bins/rx-polkit",
+    "bins/rx-runner",
+    "bins/rx-notify",
+    "bins/rx-panel",
+    "bins/rx-session",
+    "bins/rx-audio",
+    "bins/rx-shot",
+    "bins/rx-fm",
+    "bins/rx-image",
+    "bins/rx-config",
+    "bins/rx-bg",
+    "bins/rx-lock",
+    "bins/rx-display",
+    "bins/rx-clip",
+    "bins/rx-menu",
+    "bins/rx-mount",
+    "bins/rx-settings",
+    "bins/rx-sudo",
+    "bins/rx-tasks",
+    "bins/rx-askpass",
+    "bins/rx-install",
+    "bins/rx-globalkeys",
+    "bins/rx-about",
+    "bins/rx-calc",
+    "bins/rx-admin-time",
+    "bins/rx-admin-user",
+    "bins/rx-daemon",
+    "bins/arenade",
+    "bins/rx-terminal",
+    "bins/rx-dm",
+    "bins/rx-snap",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+core-arena = { path = "crates/core-arena" }
+core-ui = { path = "crates/core-ui" }
+core-material = { path = "crates/core-material" }
+
+bumpalo = { version = "3.20.4", features = ["collections"] }
+smithay-client-toolkit = "0.21.1"
+wayland-client = { version = "0.31.14", features = ["log"] }
+wayland-backend = { version = "0.3.17", features = ["log"] }
+calloop-wayland-source = { version = "0.4.1", features = ["log"] }
+wayland-protocols = { version = "0.32.9", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3.1", features = ["client"] }
+wayland-protocols-plasma = { version = "0.3.12", features = ["client"] }
+wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
+tiny-skia = "0.12.0"
+png = "0.18.1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "ico", "tiff"] }
+cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }
+zbus = "5.19"
+ksni = { version = "0.3.7", default-features = false, features = ["async-io", "blocking"] }
+x11rb = "0.13"
+rustix = { version = "1.1", features = ["event"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = "z"
+panic = "abort"
+strip = "symbols"
+overflow-checks = false
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.cosmic-text]
+opt-level = 3
+
+[profile.release.package.swash]
+opt-level = 3
+
+[profile.release.package.core-ui]
+opt-level = 3
+
+[patch.crates-io]
+vt100 = { path = "vendor/vt100" }

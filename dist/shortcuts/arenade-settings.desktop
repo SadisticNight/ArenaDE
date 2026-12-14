@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=ArenaDE Settings
+Comment=Centro de preferencias y configuracion ArenaDE
+Exec=rx-settings
+Categories=Settings;DesktopSettings;
+NoDisplay=false

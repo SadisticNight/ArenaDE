@@ -1,0 +1,5 @@
+Microsoft Fluent UI System Icons (MIT)
+https://github.com/microsoft/fluentui-system-icons
+Commit: e4d15eae757a9b04c9b22186c0b1806f7a7134cc
+24px regular originals; raster atlas at 2x for native rendering.
+Paint: existing ArenaDE-Cobre/scalable/apps/paint.png

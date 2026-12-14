@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ArenaDE Archivos
+Comment=Gestor de archivos minimalista ArenaDE
+Exec=rx-fm %u
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;

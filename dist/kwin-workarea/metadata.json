@@ -1,0 +1,17 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "ArenaDE"
+            }
+        ],
+        "Description": "Keep normal windows within panel workarea bounds",
+        "EnabledByDefault": true,
+        "Id": "arenade_workarea",
+        "License": "GPL-2.0-or-later",
+        "Name": "ArenaDE Panel Bounds",
+        "Version": "1.0"
+    },
+    "X-Plasma-API": "javascript"
+}

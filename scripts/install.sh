@@ -1,0 +1,301 @@
+#!/bin/sh
+set -eu
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT_DIR"
+
+NO_BUILD=0
+USER_ONLY=0
+for arg in "$@"; do
+    case "$arg" in
+        --no-build) NO_BUILD=1 ;;
+        --user-only) USER_ONLY=1 ;;
+    esac
+done
+
+if [ "$NO_BUILD" -eq 0 ] || [ ! -x "./target/release/arenade" ]; then
+    echo "=== [1/4] Compilando ArenaDE (release) ==="
+    cargo build --workspace --release
+else
+    echo "=== [1/4] Usando ./target/release/arenade existente (--no-build) ==="
+fi
+
+echo "=== [2/4] Instalando binario multi-call y symlinks en ~/.local/bin ==="
+BIN_DIR="$HOME/.local/bin"
+mkdir -p "$BIN_DIR"
+
+# Install selectable GTK 3/4 Arena themes without changing the selected theme.
+python3 "$ROOT_DIR/dist/gtk/arena/install.py"
+
+MENU_ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/arenade/menu-icons"
+mkdir -p "$MENU_ICON_DIR"
+install -m644 "$ROOT_DIR"/assets/icons/fluent-menu/*.svg "$ROOT_DIR"/assets/icons/fluent-menu/LICENSE "$MENU_ICON_DIR/"
+
+install -m755 "./target/release/arenade" "$BIN_DIR/arenade"
+if [ -f "$ROOT_DIR/dist/tarenaconf" ]; then
+    install -m755 "$ROOT_DIR/dist/tarenaconf" "$BIN_DIR/tarenaconf"
+fi
+
+install -m755 "$ROOT_DIR/dist/arenade-limit" "$BIN_DIR/arenade-limit"
+install -m755 "$ROOT_DIR/dist/target" "$BIN_DIR/target"
+install -m755 "$ROOT_DIR/dist/arenade-limit-ui" "$BIN_DIR/arenade-limit-ui"
+install -m755 "$ROOT_DIR/dist/arenade-refresh-display" "$BIN_DIR/arenade-refresh-display"
+
+# Seed terminal appearance without replacing the user's settings.
+TERMINAL_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/arenade"
+mkdir -p "$TERMINAL_CONFIG_DIR"
+if [ ! -e "$TERMINAL_CONFIG_DIR/terminal.conf" ]; then
+    install -m644 "$ROOT_DIR/dist/terminal.conf" "$TERMINAL_CONFIG_DIR/terminal.conf"
+fi
+
+AVATAR_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/arenade/lock-avatars"
+install -d "$AVATAR_DIR"
+install -m644 "$ROOT_DIR"/assets/icons/lock-avatars/256x256/*.png "$AVATAR_DIR/"
+
+# Keep startup WAVs external to the executable, honoring the XDG data directory.
+SOUND_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/arenade/sounds/startup"
+mkdir -p "$SOUND_DIR"
+for sound in 1 2 3 4; do
+    install -m644 "$ROOT_DIR/SONIDO-STARTUP/Retro_1990s_$sound.wav" "$SOUND_DIR/"
+done
+if [ -f "./dist/arenade-start" ]; then
+    cp -f "./dist/arenade-start" "$BIN_DIR/arenade-start"
+    chmod +x "$BIN_DIR/arenade-start"
+fi
+
+if [ -f "$ROOT_DIR/dist/kwin-workarea/metadata.json" ] && [ -f "$ROOT_DIR/dist/kwin-workarea/contents/code/main.js" ]; then
+    KWIN_SCRIPT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/kwin/scripts/arenade_workarea"
+    install -d "$KWIN_SCRIPT_DIR/contents/code"
+    install -m644 "$ROOT_DIR/dist/kwin-workarea/metadata.json" "$KWIN_SCRIPT_DIR/metadata.json"
+    install -m644 "$ROOT_DIR/dist/kwin-workarea/contents/code/main.js" "$KWIN_SCRIPT_DIR/contents/code/main.js"
+    KWIN_CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
+    mkdir -p "$KWIN_CFG_DIR"
+    if command -v kwriteconfig6 >/dev/null 2>&1; then
+        kwriteconfig6 --file "$KWIN_CFG_DIR/kwinrc" --group Plugins --key arenade_workareaEnabled true
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 - "$KWIN_CFG_DIR/kwinrc" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text().splitlines() if p.exists() else []
+out = []
+in_plugins = False
+found_plugins = False
+wrote_key = False
+for line in lines:
+    stripped = line.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        if in_plugins and not wrote_key:
+            out.append("arenade_workareaEnabled=true")
+            wrote_key = True
+        in_plugins = stripped == "[Plugins]"
+        if in_plugins:
+            found_plugins = True
+        out.append(line)
+    elif in_plugins and stripped.startswith("arenade_workareaEnabled="):
+        if not wrote_key:
+            out.append("arenade_workareaEnabled=true")
+            wrote_key = True
+    else:
+        out.append(line)
+if not found_plugins:
+    if out and out[-1] != "":
+        out.append("")
+    out.extend(["[Plugins]", "arenade_workareaEnabled=true"])
+elif in_plugins and not wrote_key:
+    out.append("arenade_workareaEnabled=true")
+p.write_text("\n".join(out) + "\n")
+PY
+    fi
+fi
+
+if [ "$NO_BUILD" -eq 0 ] && command -v kwin_wayland >/dev/null 2>&1; then
+    if [ -r "${ARENADE_KWIN_SDK:-/usr}/include/kwin/config-kwin.h" ]; then
+        if ! "$ROOT_DIR/scripts/install-kwin-snap.sh"; then
+            echo "ArenaDE se instaló sin actualizar el menú de distribuciones de KWin." >&2
+        fi
+    fi
+    if [ -x "$ROOT_DIR/scripts/install-kwin-shot.sh" ]; then
+        if ! "$ROOT_DIR/scripts/install-kwin-shot.sh"; then
+            echo "ArenaDE se instaló sin actualizar arenade_shot (captura KWin QPainter)." >&2
+        fi
+    fi
+fi
+
+if [ -x "$ROOT_DIR/dist/cosmic-comp" ] && [ ! -e "$BIN_DIR/cosmic-comp" ]; then
+    ln -sf "$ROOT_DIR/dist/cosmic-comp" "$BIN_DIR/cosmic-comp"
+fi
+
+for bin in rx-power rx-net rx-leave rx-polkit rx-runner rx-notify rx-session rx-audio rx-shot rx-fm rx-image rx-config rx-bg rx-lock rx-display rx-clip rx-material rx-menu rx-mount rx-settings rx-sudo rx-tasks rx-askpass rx-install rx-globalkeys rx-about rx-calc rx-admin-time rx-admin-user rx-daemon rx-terminal rx-dm rx-snap; do
+    ln -sf arenade "$BIN_DIR/$bin"
+done
+
+# KWin matches screenshot permissions to the canonical executable path.
+ln -fT "$BIN_DIR/arenade" "$BIN_DIR/rx-panel"
+ln -fT "$BIN_DIR/arenade" "$BIN_DIR/rx-shot"
+
+echo "=== [3/4] Instalando lanzadores .desktop en ~/.local/share/applications ==="
+APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+mkdir -p "$APP_DIR"
+APP_ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor"
+APP_ICON_SOURCE="$ROOT_DIR/assets/icons/ArenaDE-Cobre"
+install -d "$APP_ICON_DIR/256x256/apps" "$APP_ICON_DIR/32x32/apps"
+for name in rx-calc rx-settings rx-tasks arenade-cobre-recortes kali-nmap kali-zenmap-root; do
+    install -m644 "$APP_ICON_SOURCE/scalable/apps/$name.png" "$APP_ICON_DIR/256x256/apps/$name.png"
+    install -m644 "$APP_ICON_SOURCE/32x32/apps/$name.png" "$APP_ICON_DIR/32x32/apps/$name.png"
+done
+install -m644 "$ROOT_DIR/dist/rx-calc.desktop" "$APP_DIR/rx-calc.desktop"
+install -m644 "$ROOT_DIR/dist/rx-install.desktop" "$APP_DIR/rx-install.desktop"
+install -m644 "$ROOT_DIR/dist/arenade-limit-ui.desktop" "$APP_DIR/arenade-limit-ui.desktop"
+
+cat > "$APP_DIR/rx-fm.desktop" << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=Archivos (ArenaDE)
+Comment=Gestor de archivos de ArenaDE
+Exec=rx-fm %U
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileManager;
+MimeType=inode/directory;
+EOF
+
+cat > "$APP_DIR/rx-image.desktop" << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=Visor de imágenes (ArenaDE)
+Comment=Visor de imágenes ligero de ArenaDE
+Exec=rx-image %f
+Icon=rx-image
+Terminal=false
+Categories=Graphics;Viewer;
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/bmp;image/svg+xml;
+EOF
+
+cat > "$APP_DIR/rx-terminal.desktop" << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=TArena
+Comment=TArena — Terminal Wayland de ArenaDE
+Exec=rx-terminal
+Icon=rx-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;console;tarena;rx-terminal;
+X-TerminalArgExec=-e
+X-TerminalArgDir=--working-directory
+EOF
+
+if [ -f "$ROOT_DIR/dist/shortcuts/arenade-term.desktop" ]; then
+    install -m644 "$ROOT_DIR/dist/shortcuts/arenade-term.desktop" "$APP_DIR/arenade-term.desktop"
+fi
+
+cat > "$APP_DIR/rx-tasks.desktop" << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=Monitor de procesos (ArenaDE)
+Comment=Monitor de procesos, CPU y RAM
+Exec=rx-tasks
+Icon=rx-tasks
+Terminal=false
+Categories=System;Monitor;
+EOF
+
+cat > "$APP_DIR/rx-settings.desktop" << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=Centro de ajustes (ArenaDE)
+Comment=Configuración de ArenaDE
+Exec=rx-settings
+Icon=rx-settings
+Terminal=false
+Categories=Settings;DesktopSettings;
+EOF
+
+cat > "$APP_DIR/arenade-shell.desktop" << EOF
+[Desktop Entry]
+Name=ArenaDE Shell
+Type=Application
+NoDisplay=true
+Exec=$BIN_DIR/arenade
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management
+X-KDE-DBUS-Restricted-Interfaces=org.kde.kwin.Screenshot,org.kde.KWin.ScreenShot2
+EOF
+
+cat > "$APP_DIR/rx-panel.desktop" << EOF
+[Desktop Entry]
+Name=ArenaDE Panel
+Type=Application
+NoDisplay=true
+Exec=$BIN_DIR/rx-panel
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+EOF
+
+cat > "$APP_DIR/rx-shot.desktop" << EOF
+[Desktop Entry]
+Type=Application
+Name=Recortes de pantalla (ArenaDE)
+Comment=Capturar pantalla o área en Wayland
+Exec=$BIN_DIR/rx-shot
+Icon=arenade-cobre-recortes
+Terminal=false
+Categories=Utility;
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management
+X-KDE-DBUS-Restricted-Interfaces=org.kde.kwin.Screenshot,org.kde.KWin.ScreenShot2
+EOF
+
+cat > "$APP_DIR/arenade-shot.desktop" << EOF
+[Desktop Entry]
+Type=Application
+Name=ArenaDE Screenshot
+Icon=arenade-cobre-recortes
+Comment=Abre el panel de recortes de ArenaDE
+Exec=$BIN_DIR/rx-shot
+NoDisplay=true
+X-KDE-GlobalAccel-CommandShortcut=true
+X-KDE-Shortcuts=Print
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management
+X-KDE-DBUS-Restricted-Interfaces=org.kde.kwin.Screenshot,org.kde.KWin.ScreenShot2
+EOF
+
+echo "=== [4/4] Asociando tipos MIME por defecto (XDG) ==="
+if command -v xdg-mime >/dev/null 2>&1; then
+    xdg-mime default rx-fm.desktop inode/directory
+    xdg-mime default rx-image.desktop image/png image/jpeg image/webp image/gif image/bmp image/svg+xml
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$APP_DIR" 2>/dev/null || true
+fi
+if command -v kbuildsycoca6 >/dev/null 2>&1; then
+    kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+fi
+
+if [ "$USER_ONLY" -eq 0 ]; then
+    echo "=== [5/5] Registrando sesión Wayland en /usr/share/wayland-sessions/arenade.desktop ==="
+    SUDO=""
+    if [ "$(id -u)" -ne 0 ]; then
+        SUDO="sudo"
+    fi
+    $SUDO install -d /usr/local/share/arenade/lock-avatars
+    $SUDO install -m644 "$ROOT_DIR"/assets/icons/lock-avatars/256x256/*.png /usr/local/share/arenade/lock-avatars/
+    if [ -x /usr/local/bin/rx-dm ]; then
+        $SUDO install -m755 "$ROOT_DIR/target/release/arenade" /usr/local/bin/rx-dm
+    fi
+    $SUDO mkdir -p /usr/local/bin /usr/share/wayland-sessions
+    $SUDO tee /usr/local/bin/arenade-session >/dev/null << 'EOF'
+#!/bin/sh
+exec "$HOME/.local/bin/arenade-start"
+EOF
+    $SUDO chmod +x /usr/local/bin/arenade-session
+    $SUDO tee /usr/share/wayland-sessions/arenade.desktop >/dev/null << 'EOF'
+[Desktop Entry]
+Name=ArenaDE
+Comment=ArenaDE Wayland Desktop
+Exec=/usr/local/bin/arenade-session
+Type=Application
+DesktopNames=ArenaDE
+EOF
+fi
+
+echo ""
+echo "Listo. Cierra sesión y en LightDM elige 'ArenaDE' para entrar directo."

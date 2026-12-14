@@ -1,0 +1,11 @@
+[build]
+rustflags = [
+    "-C", "target-cpu=native",
+    "-L", "native=.sys-libs",
+]
+
+[env]
+PKG_CONFIG_PATH = { value = ".sys-libs", relative = true }
+
+[registry]
+global-min-publish-age = "7 days"

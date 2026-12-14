@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=ArenaDE (Wayland)
+Comment=Escritorio ligero en Rust + Arenas sobre Wayland
+Exec=kwin_wayland --xwayland --no-lockscreen --exit-with-session arenade-start
+Type=Application
+DesktopNames=ArenaDE

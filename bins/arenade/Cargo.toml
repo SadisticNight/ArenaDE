@@ -1,0 +1,44 @@
+[package]
+name = "arenade"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core-arena.workspace = true
+core-ui.workspace = true
+rx-about = { path = "../rx-about" }
+rx-calc = { path = "../rx-calc" }
+rx-admin-time = { path = "../rx-admin-time" }
+rx-admin-user = { path = "../rx-admin-user" }
+rx-askpass = { path = "../rx-askpass" }
+rx-audio = { path = "../rx-audio" }
+rx-bg = { path = "../rx-bg" }
+rx-clip = { path = "../rx-clip" }
+rx-config = { path = "../rx-config" }
+rx-daemon = { path = "../rx-daemon" }
+rx-display = { path = "../rx-display" }
+rx-fm = { path = "../rx-fm" }
+rx-image = { path = "../rx-image" }
+rx-globalkeys = { path = "../rx-globalkeys" }
+rx-leave = { path = "../rx-leave" }
+rx-lock = { path = "../rx-lock" }
+rx-menu = { path = "../rx-menu" }
+rx-mount = { path = "../rx-mount" }
+rx-net = { path = "../rx-net" }
+rx-notify = { path = "../rx-notify" }
+rx-panel = { path = "../rx-panel" }
+rx-polkit = { path = "../rx-polkit" }
+rx-power = { path = "../rx-power" }
+rx-runner = { path = "../rx-runner" }
+rx-session = { path = "../rx-session" }
+rx-settings = { path = "../rx-settings" }
+rx-shot = { path = "../rx-shot" }
+rx-sudo = { path = "../rx-sudo" }
+rx-tasks = { path = "../rx-tasks" }
+rx-terminal = { path = "../rx-terminal" }
+rx-dm = { path = "../rx-dm" }
+rx-material = { path = "../rx-material" }
+rx-snap = { path = "../rx-snap" }
+
+rx-install = { path = "../rx-install" }

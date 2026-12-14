@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Fecha y Hora
+Comment=Configurar fecha, hora y zona horaria
+Exec=rx-admin-time
+Icon=preferences-system-time
+Categories=Settings;System;
+NoDisplay=false

@@ -1,0 +1,136 @@
+#!/bin/sh
+set -eu
+trap '' HUP
+
+export PATH="$HOME/.local/bin:$PATH"
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+export XDG_CURRENT_DESKTOP="ArenaDE"
+export XDG_SESSION_TYPE="wayland"
+export MOZ_ENABLE_WAYLAND=1
+export MOZ_GTK_TITLEBAR_DECORATION=client
+export QT_QPA_PLATFORM="wayland;xcb"
+if [ ! -d /sys/module/vmwgfx ]; then
+    export ELECTRON_OZONE_PLATFORM_HINT="${ELECTRON_OZONE_PLATFORM_HINT:-auto}"
+fi
+export GIO_USE_VFS="local"
+export GVFS_DISABLE_FUSE=1
+export NO_AT_BRIDGE=1
+export GTK_USE_PORTAL=1
+export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=0
+
+# Cargar variables de sesión y apariencia desde Rust (ArenaConfig / rx-session)
+if [ -x "$HOME/.local/bin/rx-session" ]; then
+    eval "$("$HOME/.local/bin/rx-session" --print-env)"
+fi
+
+# Asegurar configuración de xdg-desktop-portal (file pickers / screen-sharing Wayland)
+PORTAL_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal"
+if [ ! -f "$PORTAL_DIR/arenade-portals.conf" ]; then
+    mkdir -p "$PORTAL_DIR"
+    printf '[preferred]\ndefault=gtk;kde\n' > "$PORTAL_DIR/arenade-portals.conf"
+fi
+
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    dbus-update-activation-environment \
+        WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE \
+        GIO_USE_VFS GVFS_DISABLE_FUSE NO_AT_BRIDGE GTK_USE_PORTAL \
+        QT_LINUX_ACCESSIBILITY_ALWAYS_ON QT_QPA_PLATFORM ELECTRON_OZONE_PLATFORM_HINT \
+        QT_QPA_PLATFORMTHEME GTK_THEME XCURSOR_THEME XCURSOR_SIZE >/dev/null 2>&1 || true
+fi
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user import-environment \
+        WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE \
+        GTK_USE_PORTAL QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME \
+        GTK_THEME XCURSOR_THEME XCURSOR_SIZE >/dev/null 2>&1 || true
+fi
+
+# Si ya fue invocado dentro de un compositor Wayland (por ejemplo:
+# kwin_wayland --exit-with-session ~/.local/bin/arenade-start),
+# arranca directamente rx-session sin anidar otro compositor.
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    exec "$HOME/.local/bin/rx-session"
+fi
+
+start_kwin() {
+    SNAP_PLUGIN_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/arenade/qt-plugins"
+    if ( [ -r "$SNAP_PLUGIN_DIR/kwin/effects/plugins/arenade_snap.so" ] ||
+         [ -r "$SNAP_PLUGIN_DIR/kwin/effects/plugins/arenade_shot.so" ] ) &&
+       [ -r "$SNAP_PLUGIN_DIR/kwin.version" ] &&
+       [ "$(kwin_wayland --version 2>/dev/null)" = "$(cat "$SNAP_PLUGIN_DIR/kwin.version")" ]; then
+        export QT_PLUGIN_PATH="$SNAP_PLUGIN_DIR${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+    fi
+    export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1
+    if [ -d /sys/module/vmwgfx ]; then
+        export KWIN_DRM_NO_AMS="${KWIN_DRM_NO_AMS:-1}"
+        export KWIN_COMPOSE="${KWIN_COMPOSE:-Q}"
+    fi
+    exec kwin_wayland --xwayland --no-lockscreen --exit-with-session "$HOME/.local/bin/rx-session"
+}
+
+start_labwc() {
+    if [ -d /sys/module/vmwgfx ]; then
+        export WLR_RENDERER="${WLR_RENDERER:-pixman}"
+    fi
+    exec labwc -s "$HOME/.local/bin/rx-session"
+}
+
+start_cosmic() {
+    if [ -d /sys/module/vmwgfx ]; then
+        export COSMIC_DISABLE_DIRECT_SCANOUT="${COSMIC_DISABLE_DIRECT_SCANOUT:-1}"
+        export COSMIC_DISABLE_SYNCOBJ="${COSMIC_DISABLE_SYNCOBJ:-1}"
+    fi
+    exec cosmic-comp "$HOME/.local/bin/rx-session"
+}
+
+case "${ARENADE_WM:-}" in
+    labwc)
+        if command -v labwc >/dev/null 2>&1; then
+            start_labwc
+        fi
+        ;;
+    cosmic-comp)
+        if command -v cosmic-comp >/dev/null 2>&1; then
+            start_cosmic
+        fi
+        ;;
+    sway)
+        if command -v sway >/dev/null 2>&1; then
+            if [ -d /sys/module/vmwgfx ]; then
+                export WLR_RENDERER="${WLR_RENDERER:-pixman}"
+            fi
+            exec sway
+        fi
+        ;;
+    hyprland|Hyprland)
+        if command -v Hyprland >/dev/null 2>&1; then
+            exec Hyprland
+        fi
+        ;;
+    kwin_wayland|kwin)
+        if command -v kwin_wayland >/dev/null 2>&1; then
+            start_kwin
+        fi
+        ;;
+esac
+
+if [ ! -d /sys/module/vmwgfx ]; then
+    # The maximize-button menu runs inside KWin and must be visible at compositor startup.
+    SNAP_PLUGIN_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/arenade/qt-plugins"
+    if [ -r "$SNAP_PLUGIN_DIR/kwin/effects/plugins/arenade_snap.so" ] &&
+       [ -r "$SNAP_PLUGIN_DIR/kwin.version" ] &&
+       command -v kwin_wayland >/dev/null 2>&1 &&
+       [ "$(kwin_wayland --version 2>/dev/null)" = "$(cat "$SNAP_PLUGIN_DIR/kwin.version")" ]; then
+        start_kwin
+    fi
+fi
+
+if command -v labwc >/dev/null 2>&1; then
+    start_labwc
+elif command -v cosmic-comp >/dev/null 2>&1; then
+    start_cosmic
+elif command -v kwin_wayland >/dev/null 2>&1; then
+    start_kwin
+else
+    echo "ArenaDE error: instala 'labwc' o 'kwin-wayland' (sudo apt install -y labwc grim wl-clipboard)" >&2
+    exit 1
+fi

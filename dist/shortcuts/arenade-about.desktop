@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Acerca de ArenaDE
+Comment=Información del escritorio y del sistema
+Exec=rx-about
+Icon=help-about
+Categories=System;Settings;
+NoDisplay=false

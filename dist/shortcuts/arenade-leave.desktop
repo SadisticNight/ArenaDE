@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ArenaDE Leave
+Comment=Menú de cierre de sesión ArenaDE
+Exec=rx-leave
+NoDisplay=true
+X-KDE-GlobalAccel-CommandShortcut=true
+X-KDE-Shortcuts=Ctrl+Alt+Del

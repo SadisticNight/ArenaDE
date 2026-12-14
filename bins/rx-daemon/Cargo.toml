@@ -1,0 +1,16 @@
+[package]
+name = "rx-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core-arena.workspace = true
+core-ui.workspace = true
+zbus.workspace = true
+rx-power = { path = "../rx-power" }
+rx-net = { path = "../rx-net" }
+rx-audio = { path = "../rx-audio" }
+rx-mount = { path = "../rx-mount" }
+rx-polkit = { path = "../rx-polkit" }
+rx-globalkeys = { path = "../rx-globalkeys" }

@@ -1,0 +1,146 @@
+/* ArenaDE Windows 11 Fluent Dark CSD Chrome for GTK3 & GTK4 */
+
+window.csd,
+window.csd decoration {
+  border-radius: 8px;
+  border: 1px solid #3D3D3D;
+}
+
+window.csd:backdrop,
+window.csd:backdrop decoration {
+  border-color: #2A2A2A;
+}
+
+window.csd.maximized,
+window.csd.maximized decoration,
+window.csd.fullscreen,
+window.csd.fullscreen decoration {
+  border-radius: 0px;
+  border: none;
+}
+
+headerbar,
+.titlebar {
+  background-color: #202020;
+  background-image: none;
+  border-bottom: 1px solid #2A2A2A;
+  color: #FFFFFF;
+  min-height: 36px;
+  padding-top: 0px;
+  padding-bottom: 0px;
+  padding-right: 0px;
+  border-top-left-radius: 8px;
+  border-top-right-radius: 8px;
+  box-shadow: none;
+}
+
+headerbar:backdrop,
+.titlebar:backdrop {
+  background-color: #181818;
+  color: #9A9A9A;
+}
+
+window.maximized headerbar,
+window.maximized .titlebar,
+window.fullscreen headerbar,
+window.fullscreen .titlebar {
+  border-top-left-radius: 0px;
+  border-top-right-radius: 0px;
+}
+
+headerbar button.titlebutton,
+.titlebar button.titlebutton,
+windowcontrols > button {
+  min-width: 46px;
+  min-height: 36px;
+  margin: 0px;
+  padding: 0px;
+  border: none;
+  border-radius: 0px;
+  box-shadow: none;
+  background-color: transparent;
+  background-image: none;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 46px 36px;
+  -gtk-icon-source: none;
+}
+
+headerbar button.titlebutton image,
+.titlebar button.titlebutton image,
+windowcontrols > button image {
+  opacity: 0;
+  color: transparent;
+}
+
+headerbar button.titlebutton:hover,
+.titlebar button.titlebutton:hover,
+windowcontrols > button:hover {
+  background-color: #2F2F2F;
+}
+
+headerbar button.titlebutton.minimize,
+.titlebar button.titlebutton.minimize,
+windowcontrols > button.minimize {
+  background-image: url("fluent/iconify-active.svg");
+}
+
+headerbar button.titlebutton.minimize:backdrop,
+.titlebar button.titlebutton.minimize:backdrop,
+windowcontrols > button.minimize:backdrop {
+  background-image: url("fluent/iconify-inactive.svg");
+}
+
+headerbar button.titlebutton.maximize,
+.titlebar button.titlebutton.maximize,
+windowcontrols > button.maximize {
+  background-image: url("fluent/max-active.svg");
+}
+
+headerbar button.titlebutton.maximize:backdrop,
+.titlebar button.titlebutton.maximize:backdrop,
+windowcontrols > button.maximize:backdrop {
+  background-image: url("fluent/max-inactive.svg");
+}
+
+window.maximized headerbar button.titlebutton.maximize,
+window.maximized .titlebar button.titlebutton.maximize,
+window.maximized windowcontrols > button.maximize {
+  background-image: url("fluent/max_toggled-active.svg");
+}
+
+window.maximized headerbar button.titlebutton.maximize:backdrop,
+window.maximized .titlebar button.titlebutton.maximize:backdrop,
+window.maximized windowcontrols > button.maximize:backdrop {
+  background-image: url("fluent/max_toggled-inactive.svg");
+}
+
+headerbar button.titlebutton.close,
+.titlebar button.titlebutton.close,
+windowcontrols > button.close {
+  background-image: url("fluent/close-active.svg");
+  border-top-right-radius: 7px;
+}
+
+headerbar button.titlebutton.close:backdrop,
+.titlebar button.titlebutton.close:backdrop,
+windowcontrols > button.close:backdrop {
+  background-image: url("fluent/close-inactive.svg");
+}
+
+headerbar button.titlebutton.close:hover,
+.titlebar button.titlebutton.close:hover,
+windowcontrols > button.close:hover {
+  background-color: #C42B1C;
+  background-image: url("fluent/close-active.svg");
+  border-top-right-radius: 7px;
+}
+
+window.maximized headerbar button.titlebutton.close,
+window.maximized .titlebar button.titlebutton.close,
+window.maximized windowcontrols > button.close,
+window.maximized headerbar button.titlebutton.close:hover,
+window.maximized .titlebar button.titlebutton.close:hover,
+window.maximized windowcontrols > button.close:hover {
+  border-top-right-radius: 0px;
+}

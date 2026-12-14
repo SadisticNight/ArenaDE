@@ -1,0 +1,188 @@
+#!/usr/bin/python3
+import re
+import shutil
+import sys
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gio, GLib, Gtk
+
+try:
+    gi.require_version("GioUnix", "2.0")
+    from gi.repository.GioUnix import DesktopAppInfo
+except ValueError:
+    from gi.repository.Gio import DesktopAppInfo
+
+
+def app_command(app):
+    _, args = GLib.shell_parse_argv(app.get_commandline())
+    command = []
+    for arg in args:
+        if arg == "%i":
+            icon = app.get_string("Icon")
+            if icon:
+                command.extend(["--icon", icon])
+            continue
+        replacements = {"%%": "%", "%c": app.get_display_name(), "%k": app.get_filename() or ""}
+        if arg not in ("%f", "%F", "%u", "%U", "%d", "%D", "%n", "%N", "%v", "%m"):
+            command.append(re.sub(r"%.", lambda token: replacements.get(token[0], token[0]), arg))
+    if app.get_boolean("Terminal"):
+        terminal = shutil.which("rx-terminal") or shutil.which("x-terminal-emulator")
+        if not terminal:
+            raise ValueError("No se encontró un emulador de terminal para esta aplicación.")
+        command = [terminal, "-e", *command]
+    return command
+
+
+APP_ICON_SIZE = 20
+
+
+def app_icon(app):
+    image = Gtk.Image()
+    image.set_size_request(APP_ICON_SIZE, APP_ICON_SIZE)
+    icon = app.get_icon()
+    if icon:
+        theme = Gtk.IconTheme.get_default()
+        info = theme.lookup_by_gicon(icon, APP_ICON_SIZE, Gtk.IconLookupFlags.FORCE_SIZE)
+        if info:
+            try:
+                image.set_from_pixbuf(info.load_icon())
+                return image
+            except GLib.Error:
+                pass
+    image.set_from_icon_name("application-x-executable", Gtk.IconSize.MENU)
+    image.set_pixel_size(APP_ICON_SIZE)
+    return image
+
+
+class Limiter(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Límites de aplicaciones")
+        self.set_default_size(560, 540)
+        self.set_border_width(16)
+        self.connect("destroy", Gtk.main_quit)
+        layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.add(layout)
+
+        self.search = Gtk.SearchEntry(placeholder_text="Buscar una aplicación")
+        self.search.connect("changed", lambda _: self.refresh_search())
+        layout.pack_start(self.search, False, False, 0)
+
+        self.apps = Gtk.ListBox()
+        self.apps.set_filter_func(self.matches_search)
+        self.apps.connect("row-selected", lambda _, row: self.launch.set_sensitive(row is not None))
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_shadow_type(Gtk.ShadowType.IN)
+        scroll.add(self.apps)
+        layout.pack_start(scroll, True, True, 0)
+
+        grid = Gtk.Grid(column_spacing=16, row_spacing=8, column_homogeneous=True)
+        layout.pack_start(grid, False, False, 0)
+        self.cpu = self.add_limit(grid, 0, "CPU (% de un núcleo)", 75, 1, 10000, 5)
+        self.ram = self.add_limit(grid, 1, "Umbral RAM (MiB)", 1536, 64, 1048576, 128)
+        self.maximum = self.add_limit(grid, 2, "Tope RAM (MiB)", 2048, 64, 1048576, 128)
+        self.hard_limit = Gtk.CheckButton(label="Aplicar tope estricto de RAM")
+        self.maximum.set_sensitive(False)
+        self.hard_limit.connect("toggled", lambda button: self.maximum.set_sensitive(button.get_active()))
+        layout.pack_start(self.hard_limit, False, False, 0)
+
+        footer = Gtk.Box(spacing=12)
+        layout.pack_start(footer, False, False, 0)
+        self.status = Gtk.Label(xalign=0, wrap=True)
+        footer.pack_start(self.status, True, True, 0)
+        self.launch = Gtk.Button(label="Abrir con límites", sensitive=False)
+        self.launch.get_style_context().add_class("suggested-action")
+        self.launch.connect("clicked", self.launch_app)
+        footer.pack_end(self.launch, False, False, 0)
+
+        apps = (app for app in Gio.AppInfo.get_all()
+                if isinstance(app, DesktopAppInfo) and app.should_show() and app.get_commandline())
+        for app in sorted(apps, key=lambda item: item.get_display_name().casefold()):
+            row = Gtk.ListBoxRow()
+            row.app = app
+            row.search_key = f"{app.get_display_name()} {app.get_executable()}".casefold()
+            body = Gtk.Box(spacing=10, margin_start=10, margin_end=10, margin_top=6, margin_bottom=6)
+            body.pack_start(app_icon(app), False, False, 0)
+            body.pack_start(Gtk.Label(label=app.get_display_name(), xalign=0), True, True, 0)
+            row.add(body)
+            self.apps.add(row)
+
+    @staticmethod
+    def add_limit(grid, column, title, default, minimum, maximum, step):
+        field = Gtk.SpinButton.new_with_range(minimum, maximum, step)
+        field.set_value(default)
+        grid.attach(Gtk.Label(label=title, xalign=0), column, 0, 1, 1)
+        grid.attach(field, column, 1, 1, 1)
+        return field
+
+    def matches_search(self, row):
+        return all(term in row.search_key for term in self.search.get_text().casefold().split())
+
+    def refresh_search(self):
+        self.apps.invalidate_filter()
+        selected = self.apps.get_selected_row()
+        if selected and not self.matches_search(selected):
+            self.apps.unselect_all()
+        self.status.set_text("" if any(self.matches_search(row) for row in self.apps.get_children())
+                             else "No se encontraron aplicaciones.")
+
+    def launch_app(self, _button):
+        row = self.apps.get_selected_row()
+        if row is None:
+            return
+        ram = self.ram.get_value_as_int()
+        maximum = self.maximum.get_value_as_int()
+        if self.hard_limit.get_active() and maximum < ram:
+            self.status.set_text("El tope de RAM debe ser igual o mayor que el umbral.")
+            return
+        limiter = Path(__file__).resolve().with_name("arenade-limit")
+        args = [str(limiter), "--cpu", f"{self.cpu.get_value_as_int()}%", "--ram", f"{ram}M"]
+        if self.hard_limit.get_active():
+            args.extend(["--ram-max", f"{maximum}M"])
+        try:
+            process = Gio.Subprocess.new(args + ["--", *app_command(row.app)], Gio.SubprocessFlags.NONE)
+        except (GLib.Error, ValueError) as error:
+            self.status.set_text(str(error))
+            return
+        name = row.app.get_display_name()
+        self.status.set_text(f"Lanzando {name}…")
+        process.wait_async(None, self.on_exit, name)
+
+    def on_exit(self, process, result, name):
+        try:
+            process.wait_finish(result)
+            if not process.get_successful():
+                self.status.set_text(f"{name} terminó con un error. Revisá el journal de usuario.")
+        except GLib.Error as error:
+            self.status.set_text(str(error))
+
+
+def main():
+    window = Limiter()
+    window.show_all()
+    window.search.grab_focus()
+    if "--self-test" in sys.argv[1:]:
+        rows = window.apps.get_children()
+        assert rows, "No se encontraron aplicaciones de escritorio"
+        for row in rows:
+            icon = row.get_child().get_children()[0]
+            pixbuf = icon.get_pixbuf() if icon.get_storage_type() == Gtk.ImageType.PIXBUF else None
+            if pixbuf:
+                assert max(pixbuf.get_width(), pixbuf.get_height()) <= APP_ICON_SIZE
+            assert icon.get_preferred_height()[1] <= APP_ICON_SIZE
+
+        row = rows[0]
+        window.search.set_text(row.app.get_display_name())
+        assert window.matches_search(row)
+        assert app_command(row.app)
+        window.search.set_text("arenade-no-such-app-0e54")
+        assert not window.matches_search(row)
+        print("arenade-limit-ui self-test ok")
+        return
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

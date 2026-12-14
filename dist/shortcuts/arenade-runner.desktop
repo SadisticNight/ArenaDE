@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ArenaDE Launcher
+Comment=Lanzador rápido ArenaDE
+Exec=rx-runner
+NoDisplay=true
+X-KDE-GlobalAccel-CommandShortcut=true
+X-KDE-Shortcuts=Alt+F2

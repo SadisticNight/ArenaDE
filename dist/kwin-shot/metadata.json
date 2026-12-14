@@ -1,0 +1,8 @@
+{
+    "KPlugin": {
+        "Name": "ArenaDE QPainter Screenshot",
+        "Description": "Captures composited QPainter frames over D-Bus without OpenGL",
+        "EnabledByDefault": true,
+        "License": "GPL-2.0-or-later"
+    }
+}

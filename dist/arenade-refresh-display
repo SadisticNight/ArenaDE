@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+
+exec 9>"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/arenade-display-recovery.lock"
+flock -n 9 || exit 0
+
+active_tty=/sys/class/tty/tty0/active
+read -r original < "$active_tty"
+case "$original" in
+    tty[1-9]|tty[1-5][0-9]|tty6[0-3]) original=${original#tty} ;;
+    *) exit 1 ;;
+esac
+
+temporary=3
+[ "$original" != "$temporary" ] || temporary=2
+
+switch_to() {
+    busctl --system --timeout=3s --allow-interactive-authorization=no call \
+        org.freedesktop.login1 /org/freedesktop/login1/seat/seat0 \
+        org.freedesktop.login1.Seat SwitchTo u "$1"
+}
+
+wait_for_tty() {
+    remaining=30
+    while [ "$remaining" -gt 0 ]; do
+        read -r active < "$active_tty"
+        [ "$active" != "tty$1" ] || return 0
+        remaining=$((remaining - 1))
+        sleep 0.1
+    done
+    return 1
+}
+
+trap 'switch_to "$original" >/dev/null 2>&1 || true' EXIT
+switch_to "$temporary"
+wait_for_tty "$temporary"
+switch_to "$original"
+wait_for_tty "$original"
+trap - EXIT
+logger -t arenade-display-recovery "Se reactivó la salida gráfica de tty$original."

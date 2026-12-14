@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ArenaDE Lock Screen
+Comment=Bloqueo nativo de pantalla ArenaDE
+Exec=rx-lock
+NoDisplay=true
+X-KDE-GlobalAccel-CommandShortcut=true
+X-KDE-Shortcuts=Meta+L

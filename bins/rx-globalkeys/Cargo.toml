@@ -1,0 +1,10 @@
+[package]
+name = "rx-globalkeys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core-ui.workspace = true
+core-arena.workspace = true
+zbus.workspace = true

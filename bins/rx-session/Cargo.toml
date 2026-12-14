@@ -1,0 +1,9 @@
+[package]
+name = "rx-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core-ui.workspace = true
+core-arena.workspace = true

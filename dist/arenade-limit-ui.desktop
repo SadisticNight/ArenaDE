@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Límites de aplicaciones
+Comment=Abre aplicaciones con límites de CPU y memoria
+Exec=arenade-limit-ui
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;

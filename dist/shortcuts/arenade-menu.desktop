@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=ArenaDE Start Menu
+Comment=Menú de aplicaciones categorizado ArenaDE
+Exec=rx-menu
+NoDisplay=true

@@ -1,0 +1,4 @@
+#!/bin/sh
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/arenade/terminal.conf"
+mkdir -p "$(dirname "$CONFIG")"
+exec nano "$CONFIG" "$@"

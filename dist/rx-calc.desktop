@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Calculadora Arena
+Comment=Calcula y revisa expresiones matemáticas
+Exec=rx-calc
+Icon=rx-calc
+Terminal=false
+Categories=Utility;Calculator;

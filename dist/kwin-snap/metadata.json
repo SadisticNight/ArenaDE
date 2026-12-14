@@ -1,0 +1,8 @@
+{
+    "KPlugin": {
+        "Name": "ArenaDE Window Layouts",
+        "Description": "Window layouts on the maximize button",
+        "EnabledByDefault": true,
+        "License": "GPL-2.0-or-later"
+    }
+}

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=X-GNOME-Metatheme
+Name=Arena-Acrylic
+Comment=Tema GTK ArenaDE
+
+[X-GNOME-Metatheme]
+GtkTheme=Arena-Acrylic
+IconTheme=ArenaDE-Cobre

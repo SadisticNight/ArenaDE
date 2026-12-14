@@ -1,0 +1,34 @@
+# Compilaciones y dependencias locales de la máquina
+/target/
+**/target/
+/.sys-libs/*.so
+/.sys-libs/*.so.*
+/dist/cosmic-comp
+
+# Capturas y referencias privadas de desarrollo
+/EJEMPLOS/
+
+# Credenciales y configuración privada
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+credentials.json
+secrets.*
+
+# Cachés, registros y archivos del editor
+__pycache__/
+*.py[cod]
+*.log
+*.core
+core
+.DS_Store
+.idea/
+.vscode/
+*~
+*.swp
+*.swo

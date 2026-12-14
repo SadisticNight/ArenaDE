@@ -1,0 +1,11 @@
+[package]
+name = "rx-mount"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core-arena.workspace = true
+core-ui.workspace = true
+zbus.workspace = true
+ksni.workspace = true

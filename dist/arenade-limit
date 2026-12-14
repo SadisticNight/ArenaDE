@@ -1,0 +1,54 @@
+#!/bin/sh
+set -eu
+
+usage() {
+    cat <<'EOF'
+Uso: arenade-limit [--cpu PORCENTAJE] [--ram TAMAÑO] [--ram-max TAMAÑO] -- APP [ARGUMENTOS]
+
+--cpu       Cuota de CPU. 100% equivale a un núcleo.
+--ram       Umbral de RAM que activa la recuperación de memoria (ej. 1536M).
+--ram-max   Tope de RAM. Si se alcanza, el kernel puede cerrar procesos de la app.
+
+Ejemplo: arenade-limit --cpu 75% --ram 1536M --ram-max 2G -- chatgpt
+EOF
+}
+
+fail() {
+    printf '%s\n' "arenade-limit: $1" >&2
+    exit 2
+}
+
+cpu=
+ram=
+ram_max=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --) shift; break ;;
+        --cpu|--ram|--ram-max)
+            [ "$#" -ge 2 ] && [ -n "$2" ] && [ "${2#-}" = "$2" ] ||
+                fail "Falta el valor de $1"
+            case "$1" in
+                --cpu) cpu=$2 ;;
+                --ram) ram=$2 ;;
+                --ram-max) ram_max=$2 ;;
+            esac
+            shift 2
+            ;;
+        *) fail "Opción desconocida: $1. Usá -- antes del comando." ;;
+    esac
+done
+
+[ "$#" -gt 0 ] || fail "Especificá la aplicación después de --."
+[ -n "$cpu$ram$ram_max" ] || fail "Indicá al menos un límite."
+set -- -- "$@"
+if [ -n "$cpu" ]; then
+    set -- "--property=CPUQuota=$cpu" "$@"
+fi
+if [ -n "$ram" ]; then
+    set -- "--property=MemoryHigh=$ram" "$@"
+fi
+if [ -n "$ram_max" ]; then
+    set -- "--property=MemoryMax=$ram_max" "$@"
+fi
+exec systemd-run --user --scope --quiet "$@"

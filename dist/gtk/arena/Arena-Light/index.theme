@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=X-GNOME-Metatheme
+Name=Arena-Light
+Comment=Tema GTK ArenaDE
+
+[X-GNOME-Metatheme]
+GtkTheme=Arena-Light
+IconTheme=ArenaDE-Cobre

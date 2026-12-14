@@ -1,0 +1,1434 @@
+#![forbid(unsafe_code)]
+
+//! Windows Terminal-style Settings UI Tab (`Ctrl+,`) and About ContentDialog.
+//! Matches `TerminalSettingsEditor/MainPage.xaml` with a left NavigationView,
+//! Fluent setting cards, live 16-color scheme swatches, and Save/Discard footer.
+
+use core_arena::InlineStr;
+use core_ui::{ColorRgba, InputState, Language, SurfaceCanvas, TextAlign, TextEngine, UiRect};
+
+use super::settings::{AppTheme, CursorShape, Profile, TabWidthMode, WtSettings};
+use super::theme_wt::{draw_profile_icon, draw_wt_icon, WtIcon, WtPalette};
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsSection {
+    Startup,
+    Interaction,
+    Appearance,
+    ColorSchemes,
+    Actions,
+    ProfileDefaults,
+    Profile(usize),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SettingsUiState {
+    pub draft: WtSettings,
+    pub section: SettingsSection,
+    pub dirty: bool,
+    pub scroll_y: f32,
+}
+
+impl SettingsUiState {
+    pub fn from_settings(settings: &WtSettings) -> Self {
+        Self {
+            draft: settings.clone(),
+            section: SettingsSection::Startup,
+            dirty: false,
+            scroll_y: 0.0,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsAction {
+    None,
+    Save,
+    Discard,
+    OpenJson,
+}
+
+const NAV_W: f32 = 236.0;
+const FOOTER_H: f32 = 56.0;
+
+#[allow(clippy::too_many_arguments)]
+fn draw_clipped(
+    canvas: &mut SurfaceCanvas,
+    text: &mut TextEngine,
+    value: &str,
+    rect: UiRect,
+    color: ColorRgba,
+    size: f32,
+    line_height: f32,
+    align: TextAlign,
+) {
+    canvas.draw_text_aligned_clipped(text, value, rect, rect, color, size, line_height, align);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_settings_tab(
+    canvas: &mut SurfaceCanvas,
+    text: &mut TextEngine,
+    palette: &WtPalette,
+    state: &mut SettingsUiState,
+    area: UiRect,
+    input: &InputState,
+    lang: Language,
+    ui_blocked: bool,
+) -> SettingsAction {
+    let mut action = SettingsAction::None;
+    let es = matches!(lang, Language::Es);
+    let (px, py) = input.pointer_pos;
+    let clicked = !ui_blocked && input.pointer_just_released;
+
+    // Background
+    canvas.fill_rect(area, palette.settings_bg);
+
+    // Left NavigationView
+    let nav_r = UiRect::new(area.x, area.y, NAV_W.min(area.w * 0.4), area.h);
+    canvas.fill_rect(nav_r, palette.settings_nav_bg);
+    canvas.draw_line(
+        nav_r.right() - 0.5,
+        nav_r.y,
+        nav_r.right() - 0.5,
+        nav_r.bottom(),
+        1.0,
+        palette.tab_border,
+    );
+
+    let nav_items: &[(SettingsSection, &str, &str)] = &[
+        (SettingsSection::Startup, "Inicio", "Startup"),
+        (SettingsSection::Interaction, "Interacción", "Interaction"),
+        (SettingsSection::Appearance, "Apariencia", "Appearance"),
+        (
+            SettingsSection::ColorSchemes,
+            "Esquemas de color",
+            "Color schemes",
+        ),
+        (SettingsSection::Actions, "Acciones", "Actions"),
+    ];
+
+    let mut ny = nav_r.y + 14.0;
+    for &(sec, es_lbl, en_lbl) in nav_items {
+        let row_r = UiRect::new(nav_r.x + 8.0, ny, nav_r.w - 16.0, 34.0);
+        let selected = state.section == sec;
+        let hov = !ui_blocked && row_r.contains(px, py);
+        if selected {
+            canvas.fill_rounded_rect(row_r, 4.0, palette.row_selected_bg);
+            canvas.fill_rect(
+                UiRect::new(row_r.x + 1.0, row_r.y + 8.0, 3.0, row_r.h - 16.0),
+                palette.accent,
+            );
+        } else if hov {
+            canvas.fill_rounded_rect(row_r, 4.0, palette.row_hover_bg);
+        }
+        draw_clipped(
+            canvas,
+            text,
+            if es { es_lbl } else { en_lbl },
+            UiRect::new(row_r.x + 14.0, row_r.y, row_r.w - 20.0, row_r.h),
+            palette.text_primary,
+            13.0,
+            18.0,
+            TextAlign::Left,
+        );
+        if clicked && hov {
+            state.section = sec;
+            state.scroll_y = 0.0;
+        }
+        ny += 36.0;
+    }
+
+    // Separator + Profiles header
+    ny += 6.0;
+    canvas.draw_line(
+        nav_r.x + 14.0,
+        ny,
+        nav_r.right() - 14.0,
+        ny,
+        1.0,
+        palette.tab_separator,
+    );
+    ny += 10.0;
+    canvas.draw_text_aligned(
+        text,
+        if es { "Perfiles" } else { "Profiles" },
+        UiRect::new(nav_r.x + 16.0, ny, nav_r.w - 32.0, 22.0),
+        palette.text_muted,
+        11.5,
+        16.0,
+        TextAlign::Left,
+    );
+    ny += 26.0;
+
+    // Defaults item
+    {
+        let row_r = UiRect::new(nav_r.x + 8.0, ny, nav_r.w - 16.0, 34.0);
+        let selected = state.section == SettingsSection::ProfileDefaults;
+        let hov = !ui_blocked && row_r.contains(px, py);
+        if selected {
+            canvas.fill_rounded_rect(row_r, 4.0, palette.row_selected_bg);
+            canvas.fill_rect(
+                UiRect::new(row_r.x + 1.0, row_r.y + 8.0, 3.0, row_r.h - 16.0),
+                palette.accent,
+            );
+        } else if hov {
+            canvas.fill_rounded_rect(row_r, 4.0, palette.row_hover_bg);
+        }
+        draw_wt_icon(
+            canvas,
+            WtIcon::SettingsGear,
+            UiRect::new(row_r.x + 10.0, row_r.y + 9.0, 16.0, 16.0),
+            palette.text_secondary,
+        );
+        draw_clipped(
+            canvas,
+            text,
+            if es { "Predeterminados" } else { "Defaults" },
+            UiRect::new(row_r.x + 34.0, row_r.y, row_r.w - 40.0, row_r.h),
+            palette.text_primary,
+            13.0,
+            18.0,
+            TextAlign::Left,
+        );
+        if clicked && hov {
+            state.section = SettingsSection::ProfileDefaults;
+            state.scroll_y = 0.0;
+        }
+        ny += 36.0;
+    }
+
+    // Each profile
+    for (idx, prof) in state.draft.profiles.iter().enumerate() {
+        if ny + 80.0 > nav_r.bottom() {
+            break;
+        }
+        let row_r = UiRect::new(nav_r.x + 8.0, ny, nav_r.w - 16.0, 34.0);
+        let selected = state.section == SettingsSection::Profile(idx);
+        let hov = !ui_blocked && row_r.contains(px, py);
+        if selected {
+            canvas.fill_rounded_rect(row_r, 4.0, palette.row_selected_bg);
+            canvas.fill_rect(
+                UiRect::new(row_r.x + 1.0, row_r.y + 8.0, 3.0, row_r.h - 16.0),
+                palette.accent,
+            );
+        } else if hov {
+            canvas.fill_rounded_rect(row_r, 4.0, palette.row_hover_bg);
+        }
+        draw_profile_icon(
+            canvas,
+            prof.icon,
+            UiRect::new(row_r.x + 10.0, row_r.y + 9.0, 16.0, 16.0),
+            palette.text_primary,
+        );
+        draw_clipped(
+            canvas,
+            text,
+            prof.name.as_str(),
+            UiRect::new(row_r.x + 34.0, row_r.y, row_r.w - 40.0, row_r.h),
+            palette.text_primary,
+            13.0,
+            18.0,
+            TextAlign::Left,
+        );
+        if clicked && hov {
+            state.section = SettingsSection::Profile(idx);
+            state.scroll_y = 0.0;
+        }
+        ny += 36.0;
+    }
+
+    // Pinned footer: Open JSON file
+    let json_btn = UiRect::new(nav_r.x + 8.0, nav_r.bottom() - 44.0, nav_r.w - 16.0, 34.0);
+    let json_hov = !ui_blocked && json_btn.contains(px, py);
+    if json_hov {
+        canvas.fill_rounded_rect(json_btn, 4.0, palette.row_hover_bg);
+    }
+    draw_clipped(
+        canvas,
+        text,
+        if es {
+            "Abrir archivo JSON"
+        } else {
+            "Open JSON file"
+        },
+        UiRect::new(json_btn.x + 14.0, json_btn.y, json_btn.w - 20.0, json_btn.h),
+        palette.accent,
+        12.5,
+        17.0,
+        TextAlign::Left,
+    );
+    if clicked && json_hov {
+        action = SettingsAction::OpenJson;
+    }
+
+    // Right Content Pane
+    let content_r = UiRect::new(
+        nav_r.right(),
+        area.y,
+        (area.w - nav_r.w).max(200.0),
+        (area.h - FOOTER_H).max(120.0),
+    );
+    let pad_x = 32.0;
+    let body_w = (content_r.w - pad_x * 2.0).clamp(220.0, 820.0);
+    let bx = content_r.x + pad_x;
+
+    // Header Title (BreadcrumbBar equivalent)
+    let title = match state.section {
+        SettingsSection::Startup => {
+            if es {
+                "Inicio"
+            } else {
+                "Startup"
+            }
+        }
+        SettingsSection::Interaction => {
+            if es {
+                "Interacción"
+            } else {
+                "Interaction"
+            }
+        }
+        SettingsSection::Appearance => {
+            if es {
+                "Apariencia"
+            } else {
+                "Appearance"
+            }
+        }
+        SettingsSection::ColorSchemes => {
+            if es {
+                "Esquemas de color"
+            } else {
+                "Color schemes"
+            }
+        }
+        SettingsSection::Actions => {
+            if es {
+                "Acciones"
+            } else {
+                "Actions"
+            }
+        }
+        SettingsSection::ProfileDefaults => {
+            if es {
+                "Perfiles  ›  Predeterminados"
+            } else {
+                "Profiles  ›  Defaults"
+            }
+        }
+        SettingsSection::Profile(i) => state
+            .draft
+            .profiles
+            .get(i)
+            .map(|p| p.name.as_str())
+            .unwrap_or("Profile"),
+    };
+    draw_clipped(
+        canvas,
+        text,
+        title,
+        UiRect::new(bx, content_r.y + 18.0, body_w, 30.0),
+        palette.text_primary,
+        20.0,
+        26.0,
+        TextAlign::Left,
+    );
+
+    if !ui_blocked && content_r.contains(px, py) && input.scroll_delta_y.abs() > 0.0 {
+        state.scroll_y = (state.scroll_y - input.scroll_delta_y * 28.0).clamp(0.0, 900.0);
+    }
+
+    let mut cy = content_r.y + 62.0 - state.scroll_y;
+    let clip_top = content_r.y + 56.0;
+    let clip_bot = content_r.bottom() - 8.0;
+
+    match state.section {
+        SettingsSection::Startup => {
+            let def_name = state.draft.active_default_profile().name;
+            if draw_cycle_card(
+                canvas,
+                text,
+                palette,
+                UiRect::new(bx, cy, body_w, 58.0),
+                if es {
+                    "Perfil predeterminado"
+                } else {
+                    "Default profile"
+                },
+                if es {
+                    "Perfil que se abre al iniciar rx-terminal o pulsar +"
+                } else {
+                    "Profile opened on launch or when pressing +"
+                },
+                def_name.as_str(),
+                input,
+                clicked,
+                clip_top,
+                clip_bot,
+            ) {
+                let len = state.draft.profiles.len();
+                if len > 0 {
+                    let cur = state
+                        .draft
+                        .profiles
+                        .iter()
+                        .position(|p| p.guid == state.draft.default_profile)
+                        .unwrap_or(0);
+                    let next = (cur + 1) % len;
+                    state.draft.default_profile = state.draft.profiles[next].guid;
+                    state.dirty = true;
+                }
+            }
+            cy += 66.0;
+
+            let shell_lbl = if state.draft.shell_integration {
+                if es {
+                    "Activado"
+                } else {
+                    "On"
+                }
+            } else if es {
+                "Desactivado"
+            } else {
+                "Off"
+            };
+            if draw_toggle_card(
+                canvas,
+                text,
+                palette,
+                UiRect::new(bx, cy, body_w, 58.0),
+                if es {
+                    "Integración con Zsh / Bash"
+                } else {
+                    "Zsh / Bash shell integration"
+                },
+                if es {
+                    "Reporta directorio actual (OSC 7) y marcas de prompt (OSC 133)"
+                } else {
+                    "Reports live CWD (OSC 7) and prompt marks (OSC 133)"
+                },
+                state.draft.shell_integration,
+                shell_lbl,
+                input,
+                clicked,
+                clip_top,
+                clip_bot,
+            ) {
+                state.draft.shell_integration = !state.draft.shell_integration;
+                state.dirty = true;
+            }
+        }
+        SettingsSection::Interaction => {
+            if draw_toggle_card(
+                canvas,
+                text,
+                palette,
+                UiRect::new(bx, cy, body_w, 58.0),
+                if es {
+                    "Copiar selección automáticamente"
+                } else {
+                    "Automatically copy selection to clipboard"
+                },
+                if es {
+                    "Copia el texto al soltar el ratón tras seleccionar"
+                } else {
+                    "Copies text immediately after selecting with mouse"
+                },
+                state.draft.copy_on_select,
+                if state.draft.copy_on_select {
+                    "On"
+                } else {
+                    "Off"
+                },
+                input,
+                clicked,
+                clip_top,
+                clip_bot,
+            ) {
+                state.draft.copy_on_select = !state.draft.copy_on_select;
+                state.dirty = true;
+            }
+            cy += 66.0;
+
+            if draw_toggle_card(
+                canvas,
+                text,
+                palette,
+                UiRect::new(bx, cy, body_w, 58.0),
+                if es {
+                    "Recortar espacios al pegar"
+                } else {
+                    "Trim trailing spaces on paste"
+                },
+                if es {
+                    "Limpia espacios y saltos de línea finales en pegados multilínea"
+                } else {
+                    "Removes trailing whitespace from pasted text"
+                },
+                state.draft.trim_paste,
+                if state.draft.trim_paste { "On" } else { "Off" },
+                input,
+                clicked,
+                clip_top,
+                clip_bot,
+            ) {
+                state.draft.trim_paste = !state.draft.trim_paste;
+                state.dirty = true;
+            }
+            cy += 66.0;
+
+            if draw_toggle_card(
+                canvas,
+                text,
+                palette,
+                UiRect::new(bx, cy, body_w, 58.0),
+                if es {
+                    "Copiar y pegar con Ctrl+C / Ctrl+V"
+                } else {
+                    "Copy and paste with Ctrl+C / Ctrl+V"
+                },
+                if es {
+                    "Ctrl+C copia si hay selección (si no, envía SIGINT); Ctrl+V pega"
+                } else {
+                    "Ctrl+C copies when text is selected (else SIGINT); Ctrl+V pastes"
+                },
+                state.draft.ctrl_copy_paste,
+                if state.draft.ctrl_copy_paste {
+                    "On"
+                } else {
+                    "Off"
+                },
+                input,
+                clicked,
+                clip_top,
+                clip_bot,
+            ) {
+                state.draft.ctrl_copy_paste = !state.draft.ctrl_copy_paste;
+                state.dirty = true;
+            }
+        }
+        SettingsSection::Appearance => {
+            let theme_lbl = match state.draft.theme {
+                AppTheme::Dark => {
+                    if es {
+                        "Oscuro"
+                    } else {
+                        "Dark"
+                    }
+                }
+                AppTheme::Light => {
+                    if es {
+                        "Claro"
+                    } else {
+                        "Light"
+                    }
+                }
+                AppTheme::System => {
+                    if es {
+                        "Sistema"
+                    } else {
+                        "System"
+                    }
+                }
+            };
+            if draw_cycle_card(
+                canvas,
+                text,
+                palette,
+                UiRect::new(bx, cy, body_w, 58.0),
+                if es {
+                    "Tema de la aplicación"
+                } else {
+                    "Application theme"
+                },
+                if es {
+                    "Estilo Fluent de barra de títulos, pestañas y diálogos"
+                } else {
+                    "Fluent style for titlebar, tabs, and dialogs"
+                },
+                theme_lbl,
+                input,
+                clicked,
+                clip_top,
+                clip_bot,
+            ) {
+                state.draft.theme = match state.draft.theme {
+                    AppTheme::Dark => AppTheme::Light,
+                    AppTheme::Light => AppTheme::System,
+                    AppTheme::System => AppTheme::Dark,
+                };
+                state.dirty = true;
+            }
+            cy += 66.0;
+
+            let tw_lbl = match state.draft.tab_width_mode {
+                TabWidthMode::Equal => {
+                    if es {
+                        "Igual"
+                    } else {
+                        "Equal"
+                    }
+                }
+                TabWidthMode::TitleLength => {
+                    if es {
+                        "Longitud del título"
+                    } else {
+                        "Title length"
+                    }
+                }
+                TabWidthMode::Compact => {
+                    if es {
+                        "Compacto"
+                    } else {
+                        "Compact"
+                    }
+                }
+            };
+            if draw_cycle_card(
+                canvas,
+                text,
+                palette,
+                UiRect::new(bx, cy, body_w, 58.0),
+                if es {
+                    "Modo de ancho de pestaña"
+                } else {
+                    "Tab width mode"
+                },
+                if es {
+                    "Cómo se distribuye el ancho en la barra superior"
+                } else {
+                    "How tab widths are sized"
+                },
+                tw_lbl,
+                input,
+                clicked,
+                clip_top,
+                clip_bot,
+            ) {
+                state.draft.tab_width_mode = match state.draft.tab_width_mode {
+                    TabWidthMode::Equal => TabWidthMode::TitleLength,
+                    TabWidthMode::TitleLength => TabWidthMode::Compact,
+                    TabWidthMode::Compact => TabWidthMode::Equal,
+                };
+                state.dirty = true;
+            }
+            cy += 66.0;
+
+            let lang_lbl = match state.draft.language {
+                Language::Es => "Español",
+                Language::En => "English",
+                Language::Ia => "Interlingua",
+                Language::Eo => "Esperanto",
+            };
+            if draw_cycle_card(
+                canvas,
+                text,
+                palette,
+                UiRect::new(bx, cy, body_w, 58.0),
+                if es { "Idioma" } else { "Language" },
+                if es {
+                    "Idioma de la interfaz"
+                } else {
+                    "UI display language"
+                },
+                lang_lbl,
+                input,
+                clicked,
+                clip_top,
+                clip_bot,
+            ) {
+                state.draft.language = match state.draft.language {
+                    Language::Es => Language::En,
+                    Language::En => Language::Ia,
+                    Language::Ia => Language::Eo,
+                    Language::Eo => Language::Es,
+                };
+                state.dirty = true;
+            }
+        }
+        SettingsSection::ColorSchemes => {
+            let def_guid = state.draft.default_profile;
+            let active_scheme = state
+                .draft
+                .profile_by_guid(def_guid.as_str())
+                .map(|p| p.color_scheme)
+                .unwrap_or(state.draft.defaults.color_scheme);
+            let schemes_len = state.draft.schemes.len();
+            for i in 0..schemes_len {
+                let sch = &state.draft.schemes[i];
+                let card_r = UiRect::new(bx, cy, body_w, 62.0);
+                if card_r.bottom() >= clip_top && card_r.y <= clip_bot {
+                    let is_cur = sch
+                        .name
+                        .as_str()
+                        .eq_ignore_ascii_case(active_scheme.as_str());
+                    canvas.fill_rounded_rect(card_r, 6.0, palette.card_bg);
+                    canvas.stroke_rounded_rect(
+                        card_r,
+                        6.0,
+                        1.0,
+                        if is_cur {
+                            palette.accent
+                        } else {
+                            palette.card_border
+                        },
+                    );
+                    canvas.draw_text_aligned(
+                        text,
+                        sch.name.as_str(),
+                        UiRect::new(card_r.x + 14.0, card_r.y + 6.0, 220.0, 22.0),
+                        palette.text_primary,
+                        13.0,
+                        18.0,
+                        TextAlign::Left,
+                    );
+                    // Swatches
+                    for (c_idx, &[r, g, b]) in sch.ansi.iter().enumerate() {
+                        let sx = card_r.x + 14.0 + c_idx as f32 * 16.0;
+                        canvas.fill_rounded_rect(
+                            UiRect::new(sx, card_r.y + 34.0, 12.0, 14.0),
+                            2.0,
+                            ColorRgba::rgb(r, g, b),
+                        );
+                    }
+                    let apply_r = UiRect::new(card_r.right() - 140.0, card_r.y + 15.0, 126.0, 32.0);
+                    let hov = !ui_blocked && apply_r.contains(px, py);
+                    canvas.fill_rounded_rect(
+                        apply_r,
+                        4.0,
+                        if is_cur {
+                            palette.accent
+                        } else if hov {
+                            palette.control_hover
+                        } else {
+                            palette.control_bg
+                        },
+                    );
+                    canvas.stroke_rounded_rect(apply_r, 4.0, 1.0, palette.control_border);
+                    canvas.draw_text_aligned(
+                        text,
+                        if is_cur {
+                            if es {
+                                "Activo"
+                            } else {
+                                "Active"
+                            }
+                        } else if es {
+                            "Usar esquema"
+                        } else {
+                            "Set active"
+                        },
+                        apply_r,
+                        if is_cur {
+                            palette.text_on_accent
+                        } else {
+                            palette.text_primary
+                        },
+                        12.0,
+                        16.0,
+                        TextAlign::Center,
+                    );
+                    if clicked && hov {
+                        let name = sch.name;
+                        if let Some(p) = state.draft.profile_by_guid_mut(def_guid.as_str()) {
+                            p.color_scheme = name;
+                        }
+                        state.draft.defaults.color_scheme = name;
+                        state.dirty = true;
+                    }
+                }
+                cy += 70.0;
+            }
+        }
+        SettingsSection::Actions => {
+            let rows: &[(&str, &str)] = &[
+                ("Nueva pestaña (Zsh)", "Ctrl+Shift+T"),
+                ("Abrir perfil 1..9", "Ctrl+Shift+1..9"),
+                ("Duplicar pestaña", "Ctrl+Shift+D"),
+                ("Dividir panel (Auto)", "Alt+Shift+D"),
+                ("Dividir panel (Derecha / Abajo)", "Alt+Shift++ / -"),
+                (
+                    "Mover foco / Redimensionar panel",
+                    "Alt+Flechas / Alt+Shift+Flechas",
+                ),
+                ("Cerrar panel / pestaña", "Ctrl+Shift+W"),
+                ("Paleta de comandos", "Ctrl+Shift+P"),
+                ("Buscar", "Ctrl+Shift+F"),
+                ("Configuración / JSON", "Ctrl+, / Ctrl+Shift+,"),
+                ("Copiar / Pegar", "Ctrl+C / V · +Shift"),
+                ("Zoom (+/- / 0)", "Ctrl++ / - / 0"),
+            ];
+            for &(act, sc) in rows {
+                let card_r = UiRect::new(bx, cy, body_w, 42.0);
+                if card_r.bottom() >= clip_top && card_r.y <= clip_bot {
+                    canvas.fill_rounded_rect(card_r, 6.0, palette.card_bg);
+                    canvas.stroke_rounded_rect(card_r, 6.0, 1.0, palette.card_border);
+                    draw_clipped(
+                        canvas,
+                        text,
+                        act,
+                        UiRect::new(card_r.x + 14.0, card_r.y, card_r.w - 190.0, card_r.h),
+                        palette.text_primary,
+                        12.5,
+                        17.0,
+                        TextAlign::Left,
+                    );
+                    let badge_r = UiRect::new(card_r.right() - 172.0, card_r.y + 9.0, 158.0, 24.0);
+                    canvas.fill_rounded_rect(badge_r, 4.0, palette.key_badge_bg);
+                    canvas.stroke_rounded_rect(badge_r, 4.0, 1.0, palette.key_badge_border);
+                    canvas.draw_text_aligned(
+                        text,
+                        sc,
+                        badge_r,
+                        palette.text_secondary,
+                        11.0,
+                        15.0,
+                        TextAlign::Center,
+                    );
+                }
+                cy += 48.0;
+            }
+        }
+        SettingsSection::ProfileDefaults => {
+            let schemes: Vec<InlineStr<64>> = state.draft.schemes.iter().map(|s| s.name).collect();
+            draw_profile_editor(
+                canvas,
+                text,
+                palette,
+                &mut state.draft.defaults,
+                &schemes,
+                bx,
+                cy,
+                body_w,
+                clip_top,
+                clip_bot,
+                input,
+                clicked,
+                es,
+                &mut state.dirty,
+            );
+        }
+        SettingsSection::Profile(idx) => {
+            let schemes: Vec<InlineStr<64>> = state.draft.schemes.iter().map(|s| s.name).collect();
+            if let Some(prof) = state.draft.profiles.get_mut(idx) {
+                draw_profile_editor(
+                    canvas,
+                    text,
+                    palette,
+                    prof,
+                    &schemes,
+                    bx,
+                    cy,
+                    body_w,
+                    clip_top,
+                    clip_bot,
+                    input,
+                    clicked,
+                    es,
+                    &mut state.dirty,
+                );
+            }
+        }
+    }
+
+    // Bottom Save / Discard Bar
+    let footer_r = UiRect::new(
+        nav_r.right(),
+        area.bottom() - FOOTER_H,
+        content_r.w,
+        FOOTER_H,
+    );
+    canvas.fill_rect(footer_r, palette.settings_bg);
+    canvas.draw_line(
+        footer_r.x,
+        footer_r.y + 0.5,
+        footer_r.right(),
+        footer_r.y + 0.5,
+        1.0,
+        palette.tab_border,
+    );
+
+    if state.dirty {
+        canvas.draw_text_aligned(
+            text,
+            if es {
+                "Cambios sin guardar"
+            } else {
+                "Unsaved changes"
+            },
+            UiRect::new(footer_r.x + 28.0, footer_r.y, 200.0, footer_r.h),
+            palette.warning,
+            12.0,
+            16.0,
+            TextAlign::Left,
+        );
+    }
+
+    let save_r = UiRect::new(footer_r.right() - 124.0, footer_r.y + 12.0, 96.0, 32.0);
+    let disc_r = UiRect::new(save_r.x - 122.0, footer_r.y + 12.0, 112.0, 32.0);
+
+    let disc_hov = !ui_blocked && disc_r.contains(px, py);
+    canvas.fill_rounded_rect(
+        disc_r,
+        4.0,
+        if disc_hov {
+            palette.control_hover
+        } else {
+            palette.control_bg
+        },
+    );
+    canvas.stroke_rounded_rect(disc_r, 4.0, 1.0, palette.control_border);
+    canvas.draw_text_aligned(
+        text,
+        if es { "Descartar" } else { "Discard" },
+        disc_r,
+        palette.text_primary,
+        12.5,
+        17.0,
+        TextAlign::Center,
+    );
+    if clicked && disc_hov {
+        action = SettingsAction::Discard;
+    }
+
+    let save_hov = !ui_blocked && save_r.contains(px, py);
+    canvas.fill_rounded_rect(
+        save_r,
+        4.0,
+        if save_hov {
+            ColorRgba::rgb(
+                palette.accent.r.saturating_add(15),
+                palette.accent.g.saturating_add(15),
+                palette.accent.b.saturating_add(15),
+            )
+        } else {
+            palette.accent
+        },
+    );
+    canvas.draw_text_aligned(
+        text,
+        if es { "Guardar" } else { "Save" },
+        save_r,
+        palette.text_on_accent,
+        12.5,
+        17.0,
+        TextAlign::Center,
+    );
+    if clicked && save_hov {
+        action = SettingsAction::Save;
+    }
+
+    action
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_profile_editor(
+    canvas: &mut SurfaceCanvas,
+    text: &mut TextEngine,
+    palette: &WtPalette,
+    prof: &mut Profile,
+    schemes: &[InlineStr<64>],
+    bx: f32,
+    mut cy: f32,
+    body_w: f32,
+    clip_top: f32,
+    clip_bot: f32,
+    input: &InputState,
+    clicked: bool,
+    es: bool,
+    dirty: &mut bool,
+) {
+    // Commandline info card
+    let info_r = UiRect::new(bx, cy, body_w, 58.0);
+    if info_r.bottom() >= clip_top && info_r.y <= clip_bot {
+        canvas.fill_rounded_rect(info_r, 6.0, palette.card_bg);
+        canvas.stroke_rounded_rect(info_r, 6.0, 1.0, palette.card_border);
+        canvas.draw_text_aligned(
+            text,
+            if es {
+                "Línea de comandos"
+            } else {
+                "Command line"
+            },
+            UiRect::new(info_r.x + 16.0, info_r.y + 8.0, 220.0, 20.0),
+            palette.text_primary,
+            13.0,
+            18.0,
+            TextAlign::Left,
+        );
+        draw_clipped(
+            canvas,
+            text,
+            prof.commandline.as_str(),
+            UiRect::new(info_r.x + 16.0, info_r.y + 30.0, info_r.w - 32.0, 20.0),
+            palette.text_secondary,
+            12.0,
+            16.0,
+            TextAlign::Left,
+        );
+    }
+    cy += 66.0;
+
+    if draw_cycle_card(
+        canvas,
+        text,
+        palette,
+        UiRect::new(bx, cy, body_w, 58.0),
+        if es {
+            "Combinación de colores"
+        } else {
+            "Color scheme"
+        },
+        if es {
+            "Paleta ANSI y fondo del panel"
+        } else {
+            "ANSI palette and background"
+        },
+        prof.color_scheme.as_str(),
+        input,
+        clicked,
+        clip_top,
+        clip_bot,
+    ) && !schemes.is_empty()
+    {
+        let cur = schemes
+            .iter()
+            .position(|s| s.as_str().eq_ignore_ascii_case(prof.color_scheme.as_str()))
+            .unwrap_or(0);
+        prof.color_scheme = schemes[(cur + 1) % schemes.len()];
+        *dirty = true;
+    }
+    cy += 66.0;
+
+    let mut sz_lbl = InlineStr::<16>::new();
+    {
+        use std::fmt::Write as _;
+        let _ = write!(sz_lbl, "{} pt", prof.font_size);
+    }
+    if let Some(delta) = draw_stepper_card(
+        canvas,
+        text,
+        palette,
+        UiRect::new(bx, cy, body_w, 58.0),
+        if es { "Tamaño de fuente" } else { "Font size" },
+        prof.font_face.as_str(),
+        sz_lbl.as_str(),
+        input,
+        clicked,
+        clip_top,
+        clip_bot,
+    ) {
+        prof.font_size = (i16::from(prof.font_size) + i16::from(delta)).clamp(8, 32) as u8;
+        *dirty = true;
+    }
+    cy += 66.0;
+
+    if draw_cycle_card(
+        canvas,
+        text,
+        palette,
+        UiRect::new(bx, cy, body_w, 58.0),
+        if es {
+            "Forma del cursor"
+        } else {
+            "Cursor shape"
+        },
+        if es {
+            "Estilo de cursor en el terminal"
+        } else {
+            "Terminal cursor appearance"
+        },
+        prof.cursor_shape.as_str(),
+        input,
+        clicked,
+        clip_top,
+        clip_bot,
+    ) {
+        let cur = CursorShape::ALL
+            .iter()
+            .position(|&c| c == prof.cursor_shape)
+            .unwrap_or(0);
+        prof.cursor_shape = CursorShape::ALL[(cur + 1) % CursorShape::ALL.len()];
+        *dirty = true;
+    }
+    cy += 66.0;
+
+    let mut op_lbl = InlineStr::<16>::new();
+    {
+        use std::fmt::Write as _;
+        let _ = write!(op_lbl, "{}%", prof.opacity);
+    }
+    if let Some(delta) = draw_stepper_card(
+        canvas,
+        text,
+        palette,
+        UiRect::new(bx, cy, body_w, 58.0),
+        if es {
+            "Opacidad de fondo"
+        } else {
+            "Background opacity"
+        },
+        if es {
+            "Transparencia del fondo (20%..100%)"
+        } else {
+            "Window transparency (20%..100%)"
+        },
+        op_lbl.as_str(),
+        input,
+        clicked,
+        clip_top,
+        clip_bot,
+    ) {
+        prof.opacity = (i16::from(prof.opacity) + i16::from(delta) * 5).clamp(20, 100) as u8;
+        *dirty = true;
+    }
+    cy += 66.0;
+
+    if draw_toggle_card(
+        canvas,
+        text,
+        palette,
+        UiRect::new(bx, cy, body_w, 58.0),
+        if es {
+            "Habilitar Acrylic"
+        } else {
+            "Enable Acrylic material"
+        },
+        if es {
+            "Desenfoque de fondo del compositor Wayland"
+        } else {
+            "Wayland compositor backdrop blur"
+        },
+        prof.use_acrylic,
+        if prof.use_acrylic { "On" } else { "Off" },
+        input,
+        clicked,
+        clip_top,
+        clip_bot,
+    ) {
+        prof.use_acrylic = !prof.use_acrylic;
+        *dirty = true;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_toggle_card(
+    canvas: &mut SurfaceCanvas,
+    text: &mut TextEngine,
+    palette: &WtPalette,
+    rect: UiRect,
+    title: &str,
+    desc: &str,
+    on: bool,
+    state_lbl: &str,
+    input: &InputState,
+    clicked: bool,
+    clip_top: f32,
+    clip_bot: f32,
+) -> bool {
+    if rect.bottom() < clip_top || rect.y > clip_bot {
+        return false;
+    }
+    canvas.fill_rounded_rect(rect, 6.0, palette.card_bg);
+    canvas.stroke_rounded_rect(rect, 6.0, 1.0, palette.card_border);
+    draw_clipped(
+        canvas,
+        text,
+        title,
+        UiRect::new(rect.x + 16.0, rect.y + 8.0, rect.w - 140.0, 22.0),
+        palette.text_primary,
+        13.0,
+        18.0,
+        TextAlign::Left,
+    );
+    draw_clipped(
+        canvas,
+        text,
+        desc,
+        UiRect::new(rect.x + 16.0, rect.y + 30.0, rect.w - 140.0, 18.0),
+        palette.text_secondary,
+        11.5,
+        16.0,
+        TextAlign::Left,
+    );
+
+    let pill_r = UiRect::new(rect.right() - 62.0, rect.y + 18.0, 44.0, 22.0);
+    let hit_r = UiRect::new(rect.right() - 120.0, rect.y + 10.0, 108.0, 38.0);
+    let hov = hit_r.contains(input.pointer_pos.0, input.pointer_pos.1);
+    canvas.draw_text_aligned(
+        text,
+        state_lbl,
+        UiRect::new(rect.right() - 120.0, rect.y + 18.0, 50.0, 22.0),
+        palette.text_secondary,
+        12.0,
+        16.0,
+        TextAlign::Right,
+    );
+    canvas.fill_rounded_rect(
+        pill_r,
+        11.0,
+        if on {
+            palette.accent
+        } else {
+            palette.control_bg
+        },
+    );
+    if !on {
+        canvas.stroke_rounded_rect(pill_r, 11.0, 1.0, palette.control_border);
+    }
+    let knob_x = if on {
+        pill_r.right() - 11.0
+    } else {
+        pill_r.x + 11.0
+    };
+    canvas.fill_circle(
+        knob_x,
+        pill_r.y + 11.0,
+        7.0,
+        if on {
+            palette.text_on_accent
+        } else {
+            palette.text_secondary
+        },
+    );
+    clicked && hov
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_cycle_card(
+    canvas: &mut SurfaceCanvas,
+    text: &mut TextEngine,
+    palette: &WtPalette,
+    rect: UiRect,
+    title: &str,
+    desc: &str,
+    value: &str,
+    input: &InputState,
+    clicked: bool,
+    clip_top: f32,
+    clip_bot: f32,
+) -> bool {
+    if rect.bottom() < clip_top || rect.y > clip_bot {
+        return false;
+    }
+    canvas.fill_rounded_rect(rect, 6.0, palette.card_bg);
+    canvas.stroke_rounded_rect(rect, 6.0, 1.0, palette.card_border);
+    draw_clipped(
+        canvas,
+        text,
+        title,
+        UiRect::new(rect.x + 16.0, rect.y + 8.0, rect.w - 200.0, 22.0),
+        palette.text_primary,
+        13.0,
+        18.0,
+        TextAlign::Left,
+    );
+    draw_clipped(
+        canvas,
+        text,
+        desc,
+        UiRect::new(rect.x + 16.0, rect.y + 30.0, rect.w - 200.0, 18.0),
+        palette.text_secondary,
+        11.5,
+        16.0,
+        TextAlign::Left,
+    );
+
+    let btn_r = UiRect::new(rect.right() - 172.0, rect.y + 13.0, 156.0, 32.0);
+    let hov = btn_r.contains(input.pointer_pos.0, input.pointer_pos.1);
+    canvas.fill_rounded_rect(
+        btn_r,
+        4.0,
+        if hov {
+            palette.control_hover
+        } else {
+            palette.control_bg
+        },
+    );
+    canvas.stroke_rounded_rect(btn_r, 4.0, 1.0, palette.control_border);
+    draw_clipped(
+        canvas,
+        text,
+        value,
+        UiRect::new(btn_r.x + 10.0, btn_r.y, btn_r.w - 30.0, btn_r.h),
+        palette.text_primary,
+        12.5,
+        17.0,
+        TextAlign::Left,
+    );
+    draw_wt_icon(
+        canvas,
+        WtIcon::ChevronDown,
+        UiRect::new(btn_r.right() - 24.0, btn_r.y + 8.0, 16.0, 16.0),
+        palette.text_secondary,
+    );
+    clicked && hov
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_stepper_card(
+    canvas: &mut SurfaceCanvas,
+    text: &mut TextEngine,
+    palette: &WtPalette,
+    rect: UiRect,
+    title: &str,
+    desc: &str,
+    value: &str,
+    input: &InputState,
+    clicked: bool,
+    clip_top: f32,
+    clip_bot: f32,
+) -> Option<i8> {
+    if rect.bottom() < clip_top || rect.y > clip_bot {
+        return None;
+    }
+    canvas.fill_rounded_rect(rect, 6.0, palette.card_bg);
+    canvas.stroke_rounded_rect(rect, 6.0, 1.0, palette.card_border);
+    draw_clipped(
+        canvas,
+        text,
+        title,
+        UiRect::new(rect.x + 16.0, rect.y + 8.0, rect.w - 180.0, 22.0),
+        palette.text_primary,
+        13.0,
+        18.0,
+        TextAlign::Left,
+    );
+    draw_clipped(
+        canvas,
+        text,
+        desc,
+        UiRect::new(rect.x + 16.0, rect.y + 30.0, rect.w - 180.0, 18.0),
+        palette.text_secondary,
+        11.5,
+        16.0,
+        TextAlign::Left,
+    );
+
+    let minus_r = UiRect::new(rect.right() - 140.0, rect.y + 13.0, 32.0, 32.0);
+    let val_r = UiRect::new(minus_r.right() + 4.0, rect.y + 13.0, 56.0, 32.0);
+    let plus_r = UiRect::new(val_r.right() + 4.0, rect.y + 13.0, 32.0, 32.0);
+
+    for (r, lbl) in [(minus_r, "-"), (plus_r, "+")] {
+        let hov = r.contains(input.pointer_pos.0, input.pointer_pos.1);
+        canvas.fill_rounded_rect(
+            r,
+            4.0,
+            if hov {
+                palette.control_hover
+            } else {
+                palette.control_bg
+            },
+        );
+        canvas.stroke_rounded_rect(r, 4.0, 1.0, palette.control_border);
+        canvas.draw_text_aligned(
+            text,
+            lbl,
+            r,
+            palette.text_primary,
+            14.0,
+            18.0,
+            TextAlign::Center,
+        );
+    }
+    canvas.draw_text_aligned(
+        text,
+        value,
+        val_r,
+        palette.text_primary,
+        12.5,
+        17.0,
+        TextAlign::Center,
+    );
+
+    if clicked {
+        if minus_r.contains(input.pointer_pos.0, input.pointer_pos.1) {
+            return Some(-1);
+        }
+        if plus_r.contains(input.pointer_pos.0, input.pointer_pos.1) {
+            return Some(1);
+        }
+    }
+    None
+}
+
+pub(crate) fn draw_about_dialog(
+    canvas: &mut SurfaceCanvas,
+    text: &mut TextEngine,
+    palette: &WtPalette,
+    win_w: f32,
+    win_h: f32,
+    input: &InputState,
+    lang: Language,
+) -> bool {
+    let es = matches!(lang, Language::Es);
+    canvas.fill_rect(
+        UiRect::new(0.0, 0.0, win_w, win_h),
+        ColorRgba::rgba(0, 0, 0, 120),
+    );
+    let dlg_w = 420.0_f32.min(win_w - 32.0);
+    let dlg_h = 210.0;
+    let dlg = UiRect::new(
+        ((win_w - dlg_w) * 0.5).round(),
+        ((win_h - dlg_h) * 0.5).round(),
+        dlg_w,
+        dlg_h,
+    );
+    canvas.draw_drop_shadow(dlg, 8.0, 16.0, 130);
+    canvas.fill_rounded_rect(dlg, 8.0, palette.flyout_bg);
+    canvas.stroke_rounded_rect(dlg, 8.0, 1.0, palette.flyout_border);
+
+    canvas.draw_text_aligned(
+        text,
+        "rx-terminal",
+        UiRect::new(dlg.x + 24.0, dlg.y + 20.0, dlg.w - 48.0, 26.0),
+        palette.text_primary,
+        18.0,
+        24.0,
+        TextAlign::Left,
+    );
+    let body = if es {
+        "ArenaDE Terminal (Windows 11 Fluent Edition)\nSafe Rust • Wayland CSD + Acrylic • Zsh / Bash / PowerShell\nConfiguración: ~/.config/arenade/terminal/settings.json"
+    } else {
+        "ArenaDE Terminal (Windows 11 Fluent Edition)\nSafe Rust • Wayland CSD + Acrylic • Zsh / Bash / PowerShell\nSettings: ~/.config/arenade/terminal/settings.json"
+    };
+    canvas.draw_text_wrapped(
+        text,
+        body,
+        UiRect::new(dlg.x + 24.0, dlg.y + 58.0, dlg.w - 48.0, 84.0),
+        palette.text_secondary,
+        12.5,
+        19.0,
+        TextAlign::Left,
+        4,
+    );
+
+    let ok_r = UiRect::new(dlg.right() - 116.0, dlg.bottom() - 52.0, 92.0, 32.0);
+    let ok_hov = ok_r.contains(input.pointer_pos.0, input.pointer_pos.1);
+    canvas.fill_rounded_rect(
+        ok_r,
+        4.0,
+        if ok_hov {
+            palette.accent
+        } else {
+            palette.control_bg
+        },
+    );
+    canvas.stroke_rounded_rect(ok_r, 4.0, 1.0, palette.control_border);
+    canvas.draw_text_aligned(
+        text,
+        if es { "Cerrar" } else { "Close" },
+        ok_r,
+        if ok_hov {
+            palette.text_on_accent
+        } else {
+            palette.text_primary
+        },
+        12.5,
+        17.0,
+        TextAlign::Center,
+    );
+    input.pointer_just_released
+        && (ok_hov || !dlg.contains(input.pointer_pos.0, input.pointer_pos.1))
+}

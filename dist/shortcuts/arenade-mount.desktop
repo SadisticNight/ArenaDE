@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=ArenaDE Removable Devices
+Comment=Gestor de dispositivos USB y discos extraibles ArenaDE
+Exec=rx-mount --popup
+Categories=System;Utility;
+NoDisplay=false

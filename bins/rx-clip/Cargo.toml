@@ -1,0 +1,12 @@
+[package]
+name = "rx-clip"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core-arena.workspace = true
+core-ui.workspace = true
+ksni.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true

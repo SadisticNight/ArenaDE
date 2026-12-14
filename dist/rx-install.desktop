@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Instalar paquete (ArenaDE)
+Comment=Instalar paquetes Debian y sus dependencias
+Exec=rx-install %f
+Icon=system-software-install
+Terminal=false
+Categories=System;PackageManager;
+MimeType=application/vnd.debian.binary-package;application/x-deb;

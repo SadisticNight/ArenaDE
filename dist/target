@@ -1,0 +1,3 @@
+#!/bin/sh
+# Set the target displayed by ArenaDE's left taskbar indicator.
+exec "$(dirname "$0")/rx-panel" --set-target "$@"

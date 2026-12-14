@@ -1,0 +1,51 @@
+# ArenaDE Windows 11 Fluent Dark theme for labwc 0.20+ (SSD windows)
+
+border.width: 1
+window.titlebar.padding.width: 0
+window.titlebar.padding.height: 0
+window.button.width: 46
+window.button.height: 36
+window.button.spacing: 0
+window.button.hover.bg.color: #2F2F2F
+window.button.hover.bg.corner-radius: 0
+
+window.active.border.color: #3D3D3D
+window.inactive.border.color: #2A2A2A
+
+window.active.title.bg: Solid
+window.active.title.bg.color: #202020
+window.inactive.title.bg: Solid
+window.inactive.title.bg.color: #181818
+
+window.active.label.text.color: #FFFFFF
+window.inactive.label.text.color: #9A9A9A
+window.label.text.justify: Left
+
+window.active.button.unpressed.image.color: #E5E5E5
+window.inactive.button.unpressed.image.color: #8A8A8A
+window.active.button.close.unpressed.image.color: #E5E5E5
+window.inactive.button.close.unpressed.image.color: #8A8A8A
+
+window.active.shadow.size: 24
+window.active.shadow.color: #00000070
+window.inactive.shadow.size: 16
+window.inactive.shadow.color: #00000040
+
+menu.border.width: 1
+menu.border.color: #3E3E3E
+menu.items.bg: Solid
+menu.items.bg.color: #2C2C2C
+menu.items.text.color: #FFFFFF
+menu.items.active.bg: Solid
+menu.items.active.bg.color: #383838
+menu.items.active.text.color: #FFFFFF
+menu.separator.color: #3D3D3D
+menu.separator.width: 1
+menu.separator.padding.width: 6
+menu.separator.padding.height: 4
+
+osd.bg: Solid
+osd.bg.color: #2C2C2C
+osd.border.width: 1
+osd.border.color: #3E3E3E
+osd.label.text.color: #FFFFFF

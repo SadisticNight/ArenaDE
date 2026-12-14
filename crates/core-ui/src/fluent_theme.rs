@@ -1,0 +1,849 @@
+//! Unified Windows 11 Fluent Dark/Light desktop window chrome generator.
+//!
+//! Single Rust source of truth for `labwc` (`themerc` + 46x36 vector caption SVGs +
+//! `environment`), GTK3/GTK4 (`arenade-fluent.css` + SVGs + `gtk.css` import), and
+//! Firefox (`userChrome.css` + `user.js`).
+
+use std::path::Path;
+
+use crate::canvas::SurfaceCanvas;
+use crate::config::ArenaConfig;
+use crate::theme::{ColorRgba, UiRect};
+
+/// Design tokens for unified Windows 11 Fluent window decorations across SSD and CSD apps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FluentWindowTokens {
+    pub theme_name: &'static str,
+    pub corner_radius: u32,
+    pub btn_width: u32,
+    pub btn_height: u32,
+    pub title_active_bg: &'static str,
+    pub title_inactive_bg: &'static str,
+    pub border_active: &'static str,
+    pub border_inactive: &'static str,
+    pub fg_active: &'static str,
+    pub fg_inactive: &'static str,
+    pub icon_inactive: &'static str,
+    pub hover_bg: &'static str,
+    pub hover_inactive_bg: &'static str,
+    pub close_hover_bg: &'static str,
+    pub menu_bg: &'static str,
+    pub menu_active_bg: &'static str,
+    pub menu_border: &'static str,
+}
+
+impl FluentWindowTokens {
+    /// Windows 11 Fluent Dark palette matching `rx-terminal`.
+    pub const fn dark() -> Self {
+        Self {
+            theme_name: "ArenaDE-Fluent-Dark",
+            corner_radius: 8,
+            btn_width: 46,
+            btn_height: 36,
+            title_active_bg: "#201e1f",
+            title_inactive_bg: "#181718",
+            border_active: "#3a3638",
+            border_inactive: "#2a2728",
+            fg_active: "#FFFFFF",
+            fg_inactive: "#9A9A9A",
+            icon_inactive: "#8A8A8A",
+            hover_bg: "#2F2F2F",
+            hover_inactive_bg: "#2A2A2A",
+            close_hover_bg: "#C42B1C",
+            menu_bg: "#2C2C2C",
+            menu_active_bg: "#383838",
+            menu_border: "#3E3E3E",
+        }
+    }
+
+    /// Windows 11 Fluent Light palette.
+    pub const fn light() -> Self {
+        Self {
+            theme_name: "ArenaDE-Fluent-Light",
+            corner_radius: 8,
+            btn_width: 46,
+            btn_height: 36,
+            title_active_bg: "#F3F3F3",
+            title_inactive_bg: "#E8E8E8",
+            border_active: "#CCCCCC",
+            border_inactive: "#DCDCDC",
+            fg_active: "#1A1A1A",
+            fg_inactive: "#666666",
+            icon_inactive: "#666666",
+            hover_bg: "#E5E5E5",
+            hover_inactive_bg: "#DCDCDC",
+            close_hover_bg: "#C42B1C",
+            menu_bg: "#F9F9F9",
+            menu_active_bg: "#E5E5E5",
+            menu_border: "#D0D0D0",
+        }
+    }
+
+    /// Selects dark or light Fluent tokens from [`ArenaConfig`].
+    pub fn from_config(cfg: &ArenaConfig) -> Self {
+        if cfg.theme.is_dark {
+            Self::dark()
+        } else {
+            Self::light()
+        }
+    }
+}
+
+/// Caption button glyph variants supported by `labwc`, GTK, and Firefox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptionIcon {
+    Iconify,
+    Max,
+    MaxToggled,
+    Close,
+}
+
+impl CaptionIcon {
+    const ALL: [Self; 4] = [Self::Iconify, Self::Max, Self::MaxToggled, Self::Close];
+
+    const fn stem(self) -> &'static str {
+        match self {
+            Self::Iconify => "iconify",
+            Self::Max => "max",
+            Self::MaxToggled => "max_toggled",
+            Self::Close => "close",
+        }
+    }
+}
+
+fn caption_svg_inner(icon: CaptionIcon, bg: Option<&str>, fg: &str) -> String {
+    let rect = match bg {
+        Some(c) => format!(r#"<rect width="46" height="36" fill="{c}"/>"#),
+        None => String::new(),
+    };
+    let glyph = match icon {
+        CaptionIcon::Iconify => format!(
+            r#"<line x1="18" y1="18.5" x2="28" y2="18.5" stroke="{fg}" stroke-width="1.2" stroke-linecap="square"/>"#
+        ),
+        CaptionIcon::Max => format!(
+            r#"<rect x="18.5" y="13.5" width="9" height="9" rx="0.8" fill="none" stroke="{fg}" stroke-width="1.2"/>"#
+        ),
+        CaptionIcon::MaxToggled => format!(
+            r#"<path d="M20.5 13.5 V12.2 A0.8 0.8 0 0 1 21.3 11.4 H28.7 A0.8 0.8 0 0 1 29.5 12.2 V19.6 A0.8 0.8 0 0 1 28.7 20.4 H27.4" fill="none" stroke="{fg}" stroke-width="1.2"/><rect x="17.5" y="14.5" width="8.5" height="8.5" rx="0.8" fill="none" stroke="{fg}" stroke-width="1.2"/>"#
+        ),
+        CaptionIcon::Close => format!(
+            r#"<path d="M18.5 13.5 L27.5 22.5 M27.5 13.5 L18.5 22.5" stroke="{fg}" stroke-width="1.2" stroke-linecap="square"/>"#
+        ),
+    };
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 46 36" width="46" height="36">{rect}{glyph}</svg>"#
+    )
+}
+
+/// Renders a crisp 46x36 Windows 11 Fluent vector SVG for a caption button.
+pub fn render_caption_svg(icon: CaptionIcon, bg: Option<&str>, fg: &str) -> String {
+    let mut s = caption_svg_inner(icon, bg, fg);
+    s.push('\n');
+    s
+}
+
+fn svg_data_uri(icon: CaptionIcon, fg: &str) -> String {
+    let raw = caption_svg_inner(icon, None, fg);
+    let mut out = String::with_capacity(raw.len() + 48);
+    out.push_str("data:image/svg+xml,");
+    for b in raw.bytes() {
+        match b {
+            b'#' => out.push_str("%23"),
+            b'<' => out.push_str("%3C"),
+            b'>' => out.push_str("%3E"),
+            b'"' => out.push('\''),
+            _ => out.push(b as char),
+        }
+    }
+    out
+}
+
+/// Renders a `labwc 0.20+` compatible `themerc` file from `tokens`.
+pub fn render_labwc_themerc(tokens: &FluentWindowTokens) -> String {
+    format!(
+        "\
+# ArenaDE Windows 11 Fluent theme for labwc 0.20+ (generated by core_ui::fluent_theme)
+
+border.width: 1
+window.titlebar.padding.width: 0
+window.titlebar.padding.height: 0
+window.button.width: {bw}
+window.button.height: {bh}
+window.button.spacing: 0
+window.button.hover.bg.color: {hover}
+window.button.hover.bg.corner-radius: 0
+
+window.active.border.color: {ba}
+window.inactive.border.color: {bi}
+
+window.active.title.bg: Solid
+window.active.title.bg.color: {ta}
+window.inactive.title.bg: Solid
+window.inactive.title.bg.color: {ti}
+
+window.active.label.text.color: {fa}
+window.inactive.label.text.color: {fi}
+window.label.text.justify: Left
+
+window.active.button.unpressed.image.color: {fa}
+window.inactive.button.unpressed.image.color: {ii}
+window.active.button.close.unpressed.image.color: {fa}
+window.inactive.button.close.unpressed.image.color: {ii}
+
+window.active.shadow.size: 24
+window.active.shadow.color: #00000070
+window.inactive.shadow.size: 16
+window.inactive.shadow.color: #00000040
+
+menu.border.width: 1
+menu.border.color: {mb}
+menu.items.bg: Solid
+menu.items.bg.color: {mbg}
+menu.items.text.color: {fa}
+menu.items.active.bg: Solid
+menu.items.active.bg.color: {mabg}
+menu.items.active.text.color: {fa}
+menu.separator.color: {ba}
+menu.separator.width: 1
+menu.separator.padding.width: 6
+menu.separator.padding.height: 4
+
+osd.bg: Solid
+osd.bg.color: {mbg}
+osd.border.width: 1
+osd.border.color: {mb}
+osd.label.text.color: {fa}
+",
+        bw = tokens.btn_width,
+        bh = tokens.btn_height,
+        hover = tokens.hover_bg,
+        ba = tokens.border_active,
+        bi = tokens.border_inactive,
+        ta = tokens.title_active_bg,
+        ti = tokens.title_inactive_bg,
+        fa = tokens.fg_active,
+        fi = tokens.fg_inactive,
+        ii = tokens.icon_inactive,
+        mb = tokens.menu_border,
+        mbg = tokens.menu_bg,
+        mabg = tokens.menu_active_bg,
+    )
+}
+
+/// Renders GTK3 & GTK4 CSD stylesheet (`arenade-fluent.css`) from `tokens`.
+pub fn render_gtk_fluent_css(tokens: &FluentWindowTokens) -> String {
+    let r = tokens.corner_radius;
+    let r_inner = r.saturating_sub(1);
+    format!(
+        "\
+/* ArenaDE Windows 11 Fluent CSD Chrome for GTK3 & GTK4 (generated by core_ui::fluent_theme) */
+
+window.csd,
+window.csd decoration {{
+  border-radius: {r}px;
+  border: 1px solid {ba};
+}}
+
+window.csd:backdrop,
+window.csd:backdrop decoration {{
+  border-color: {bi};
+}}
+
+window.csd.maximized,
+window.csd.maximized decoration,
+window.csd.fullscreen,
+window.csd.fullscreen decoration {{
+  border-radius: 0px;
+  border: none;
+}}
+
+headerbar,
+.titlebar {{
+  background-color: {ta};
+  background-image: none;
+  border-bottom: none;
+  color: {fa};
+  min-height: {bh}px;
+  padding-top: 0px;
+  padding-bottom: 0px;
+  padding-right: 0px;
+  border-top-left-radius: {r}px;
+  border-top-right-radius: {r}px;
+  box-shadow: none;
+}}
+
+headerbar:backdrop,
+.titlebar:backdrop {{
+  background-color: {ti};
+  color: {fi};
+}}
+
+window.maximized headerbar,
+window.maximized .titlebar,
+window.fullscreen headerbar,
+window.fullscreen .titlebar {{
+  border-top-left-radius: 0px;
+  border-top-right-radius: 0px;
+}}
+
+headerbar button.titlebutton,
+.titlebar button.titlebutton,
+windowcontrols > button {{
+  min-width: {bw}px;
+  min-height: {bh}px;
+  margin: 0px;
+  padding: 0px;
+  border: none;
+  border-radius: 0px;
+  box-shadow: none;
+  background-color: transparent;
+  background-image: none;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: {bw}px {bh}px;
+  -gtk-icon-source: none;
+}}
+
+headerbar button.titlebutton image,
+.titlebar button.titlebutton image,
+windowcontrols > button image {{
+  opacity: 0;
+  color: transparent;
+}}
+
+headerbar button.titlebutton:hover,
+.titlebar button.titlebutton:hover,
+windowcontrols > button:hover {{
+  background-color: {hover};
+}}
+
+headerbar button.titlebutton.minimize,
+.titlebar button.titlebutton.minimize,
+windowcontrols > button.minimize {{
+  background-image: url(\"fluent/iconify-active.svg\");
+}}
+
+headerbar button.titlebutton.minimize:backdrop,
+.titlebar button.titlebutton.minimize:backdrop,
+windowcontrols > button.minimize:backdrop {{
+  background-image: url(\"fluent/iconify-inactive.svg\");
+}}
+
+headerbar button.titlebutton.maximize,
+.titlebar button.titlebutton.maximize,
+windowcontrols > button.maximize {{
+  background-image: url(\"fluent/max-active.svg\");
+}}
+
+headerbar button.titlebutton.maximize:backdrop,
+.titlebar button.titlebutton.maximize:backdrop,
+windowcontrols > button.maximize:backdrop {{
+  background-image: url(\"fluent/max-inactive.svg\");
+}}
+
+window.maximized headerbar button.titlebutton.maximize,
+window.maximized .titlebar button.titlebutton.maximize,
+window.maximized windowcontrols > button.maximize {{
+  background-image: url(\"fluent/max_toggled-active.svg\");
+}}
+
+window.maximized headerbar button.titlebutton.maximize:backdrop,
+window.maximized .titlebar button.titlebutton.maximize:backdrop,
+window.maximized windowcontrols > button.maximize:backdrop {{
+  background-image: url(\"fluent/max_toggled-inactive.svg\");
+}}
+
+headerbar button.titlebutton.close,
+.titlebar button.titlebutton.close,
+windowcontrols > button.close {{
+  background-image: url(\"fluent/close-active.svg\");
+  border-top-right-radius: {r_inner}px;
+}}
+
+headerbar button.titlebutton.close:backdrop,
+.titlebar button.titlebutton.close:backdrop,
+windowcontrols > button.close:backdrop {{
+  background-image: url(\"fluent/close-inactive.svg\");
+}}
+
+headerbar button.titlebutton.close:hover,
+.titlebar button.titlebutton.close:hover,
+windowcontrols > button.close:hover {{
+  background-color: {ch};
+  background-image: url(\"fluent/close-active.svg\");
+  border-top-right-radius: {r_inner}px;
+}}
+
+window.maximized headerbar button.titlebutton.close,
+window.maximized .titlebar button.titlebutton.close,
+window.maximized windowcontrols > button.close,
+window.maximized headerbar button.titlebutton.close:hover,
+window.maximized .titlebar button.titlebutton.close:hover,
+window.maximized windowcontrols > button.close:hover {{
+  border-top-right-radius: 0px;
+}}
+",
+        bw = tokens.btn_width,
+        bh = tokens.btn_height,
+        ba = tokens.border_active,
+        bi = tokens.border_inactive,
+        ta = tokens.title_active_bg,
+        ti = tokens.title_inactive_bg,
+        fa = tokens.fg_active,
+        fi = tokens.fg_inactive,
+        hover = tokens.hover_bg,
+        ch = tokens.close_hover_bg,
+    )
+}
+
+/// Renders Firefox `chrome/userChrome.css` from `tokens`.
+pub fn render_firefox_user_chrome(tokens: &FluentWindowTokens) -> String {
+    let min_act = svg_data_uri(CaptionIcon::Iconify, tokens.fg_active);
+    let max_act = svg_data_uri(CaptionIcon::Max, tokens.fg_active);
+    let res_act = svg_data_uri(CaptionIcon::MaxToggled, tokens.fg_active);
+    let cls_act = svg_data_uri(CaptionIcon::Close, tokens.fg_active);
+
+    let min_in = svg_data_uri(CaptionIcon::Iconify, tokens.icon_inactive);
+    let max_in = svg_data_uri(CaptionIcon::Max, tokens.icon_inactive);
+    let res_in = svg_data_uri(CaptionIcon::MaxToggled, tokens.icon_inactive);
+    let cls_in = svg_data_uri(CaptionIcon::Close, tokens.icon_inactive);
+
+    format!(
+        "\
+/* ArenaDE Windows 11 Fluent Titlebar & Caption Buttons for Firefox (generated by core_ui::fluent_theme) */
+
+#navigator-toolbox,
+#TabsToolbar {{
+  background-color: {ta} !important;
+  background-image: none !important;
+}}
+
+:root:-moz-window-inactive #navigator-toolbox,
+:root:-moz-window-inactive #TabsToolbar {{
+  background-color: {ti} !important;
+}}
+
+.titlebar-buttonbox-container,
+.titlebar-buttonbox {{
+  margin: 0 !important;
+  padding: 0 !important;
+  align-items: stretch !important;
+}}
+
+.titlebar-button {{
+  appearance: none !important;
+  -moz-default-appearance: none !important;
+  width: {bw}px !important;
+  min-width: {bw}px !important;
+  height: {bh}px !important;
+  min-height: {bh}px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background-color: transparent !important;
+  background-repeat: no-repeat !important;
+  background-position: center !important;
+  background-size: {bw}px {bh}px !important;
+}}
+
+.titlebar-button image,
+.titlebar-button > .toolbarbutton-icon {{
+  list-style-image: none !important;
+  display: none !important;
+}}
+
+.titlebar-min {{
+  background-image: url(\"{min_act}\") !important;
+}}
+
+.titlebar-max {{
+  background-image: url(\"{max_act}\") !important;
+}}
+
+.titlebar-restore {{
+  background-image: url(\"{res_act}\") !important;
+}}
+
+.titlebar-close {{
+  background-image: url(\"{cls_act}\") !important;
+}}
+
+:root:-moz-window-inactive .titlebar-min {{
+  background-image: url(\"{min_in}\") !important;
+}}
+
+:root:-moz-window-inactive .titlebar-max {{
+  background-image: url(\"{max_in}\") !important;
+}}
+
+:root:-moz-window-inactive .titlebar-restore {{
+  background-image: url(\"{res_in}\") !important;
+}}
+
+:root:-moz-window-inactive .titlebar-close {{
+  background-image: url(\"{cls_in}\") !important;
+}}
+
+.titlebar-button:hover {{
+  background-color: {hover} !important;
+}}
+
+.titlebar-close:hover {{
+  background-color: {ch} !important;
+  background-image: url(\"{cls_act}\") !important;
+}}
+",
+        ta = tokens.title_active_bg,
+        ti = tokens.title_inactive_bg,
+        bw = tokens.btn_width,
+        bh = tokens.btn_height,
+        hover = tokens.hover_bg,
+        ch = tokens.close_hover_bg,
+    )
+}
+
+/// Idempotently ensures `import_line` exists in a CSS file.
+pub fn ensure_css_import(existing: &str, import_line: &str) -> String {
+    if existing.lines().any(|l| l.trim() == import_line.trim()) {
+        return existing.to_string();
+    }
+    let mut out = existing.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(import_line.trim());
+    out.push('\n');
+    out
+}
+
+/// Idempotently ensures Firefox `user.js` enables `userChrome.css` and `browser.tabs.inTitlebar`.
+pub fn ensure_firefox_user_js(existing: &str) -> String {
+    let prefs = [
+        (
+            "toolkit.legacyUserProfileCustomizations.stylesheets",
+            "true",
+        ),
+        ("browser.tabs.inTitlebar", "1"),
+    ];
+    let mut lines: Vec<String> = existing.lines().map(str::to_string).collect();
+    for (pref, val) in prefs {
+        let target = format!(r#"user_pref("{pref}", {val});"#);
+        let needle = format!(r#"user_pref("{pref}""#);
+        if let Some(slot) = lines
+            .iter_mut()
+            .find(|l| l.trim_start().starts_with(&needle))
+        {
+            *slot = target;
+        } else {
+            lines.push(target);
+        }
+    }
+    let mut out = lines.join("\n");
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// Idempotently sets `KEY=VALUE` in an environment file such as `labwc/environment`.
+pub fn ensure_env_key(existing: &str, key: &str, value: &str) -> String {
+    let mut lines: Vec<String> = existing.lines().map(str::to_string).collect();
+    let target = format!("{key}={value}");
+    let mut found = false;
+    for line in &mut lines {
+        if let Some((k, _)) = line.split_once('=') {
+            if k.trim() == key {
+                *line = target.clone();
+                found = true;
+                break;
+            }
+        }
+    }
+    if !found {
+        lines.push(target);
+    }
+    let mut out = lines.join("\n");
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
+    if let Ok(prev) = std::fs::read_to_string(path) {
+        if prev == content {
+            return Ok(());
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    std::fs::write(path, content).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn write_svg_set(
+    dir: &Path,
+    tokens: &FluentWindowTokens,
+    include_hover: bool,
+) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    for icon in CaptionIcon::ALL {
+        let stem = icon.stem();
+        write_if_changed(
+            &dir.join(format!("{stem}-active.svg")),
+            &render_caption_svg(icon, None, tokens.fg_active),
+        )?;
+        write_if_changed(
+            &dir.join(format!("{stem}-inactive.svg")),
+            &render_caption_svg(icon, None, tokens.icon_inactive),
+        )?;
+        if include_hover {
+            let hover_bg = if icon == CaptionIcon::Close {
+                tokens.close_hover_bg
+            } else {
+                tokens.hover_bg
+            };
+            let hover_in_bg = if icon == CaptionIcon::Close {
+                tokens.close_hover_bg
+            } else {
+                tokens.hover_inactive_bg
+            };
+            write_if_changed(
+                &dir.join(format!("{stem}_hover-active.svg")),
+                &render_caption_svg(icon, Some(hover_bg), "#FFFFFF"),
+            )?;
+            write_if_changed(
+                &dir.join(format!("{stem}_hover-inactive.svg")),
+                &render_caption_svg(icon, Some(hover_in_bg), "#FFFFFF"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Synchronizes the ArenaDE Fluent theme (`labwc`, GTK3, GTK4, and Firefox) from Rust tokens.
+pub fn sync_fluent_theme_in(
+    home_dir: &Path,
+    config_dir: &Path,
+    cfg: &ArenaConfig,
+) -> Result<(), String> {
+    let tokens = FluentWindowTokens::from_config(cfg);
+    let themerc = render_labwc_themerc(&tokens);
+
+    // 1. labwc theme + openbox-3 fallback + themerc-override
+    let theme_root = home_dir.join(".local/share/themes").join(tokens.theme_name);
+    let labwc_theme_dir = theme_root.join("labwc");
+    let openbox_theme_dir = theme_root.join("openbox-3");
+    write_if_changed(&labwc_theme_dir.join("themerc"), &themerc)?;
+    write_svg_set(&labwc_theme_dir, &tokens, true)?;
+    write_if_changed(&openbox_theme_dir.join("themerc"), &themerc)?;
+    write_if_changed(&config_dir.join("labwc/themerc-override"), &themerc)?;
+
+    // 2. labwc/environment: ensure Wayland CSD for Firefox
+    let env_path = config_dir.join("labwc/environment");
+    let env_prev = std::fs::read_to_string(&env_path).unwrap_or_default();
+    let env_next = ensure_env_key(&env_prev, "MOZ_ENABLE_WAYLAND", "1");
+    let env_next = ensure_env_key(&env_next, "MOZ_GTK_TITLEBAR_DECORATION", "client");
+    write_if_changed(&env_path, &env_next)?;
+
+    // 3. GTK3 & GTK4 CSD stylesheets + vector SVGs
+    let gtk_css_body = render_gtk_fluent_css(&tokens);
+    for sub in ["gtk-3.0", "gtk-4.0"] {
+        let gtk_dir = config_dir.join(sub);
+        write_if_changed(&gtk_dir.join("arenade-fluent.css"), &gtk_css_body)?;
+        write_svg_set(&gtk_dir.join("fluent"), &tokens, false)?;
+        let main_css_path = gtk_dir.join("gtk.css");
+        let main_prev = std::fs::read_to_string(&main_css_path).unwrap_or_default();
+        let main_next = ensure_css_import(&main_prev, "@import 'arenade-fluent.css';");
+        write_if_changed(&main_css_path, &main_next)?;
+    }
+
+    // 4. Firefox profiles under ~/.mozilla/firefox/
+    let ff_root = home_dir.join(".mozilla/firefox");
+    if ff_root.is_dir() {
+        let mut chrome_css = render_firefox_user_chrome(&tokens);
+        if cfg.window_material.kind.uses_texture() {
+            let uri =
+                crate::materials::material_uri(&config_dir.join("arenade/materials/mica.png"));
+            let c = cfg.theme.bg_window;
+            let alpha = f32::from(cfg.window_material.opacity.min(100)) / 100.0;
+            let tint = format!("rgba({}, {}, {}, {alpha:.2})", c.r, c.g, c.b);
+            use std::fmt::Write;
+            let _=writeln!(chrome_css,"\n/* Arena shared CPU titlebar material */\n#navigator-toolbox, :root:-moz-window-inactive #navigator-toolbox {{ background-image: linear-gradient({tint}, {tint}), url(\"{uri}\") !important; background-size: cover !important; }}\n#TabsToolbar, :root:-moz-window-inactive #TabsToolbar {{ background-color: transparent !important; background-image: none !important; }}");
+        }
+        if let Ok(entries) = std::fs::read_dir(&ff_root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                let is_profile = path.join("prefs.js").is_file()
+                    || name_str.ends_with(".default")
+                    || name_str.ends_with(".default-esr");
+                if !is_profile {
+                    continue;
+                }
+                let user_js_path = path.join("user.js");
+                let user_js_prev = std::fs::read_to_string(&user_js_path).unwrap_or_default();
+                let user_js_next = ensure_firefox_user_js(&user_js_prev);
+                write_if_changed(&user_js_path, &user_js_next)?;
+                write_if_changed(&path.join("chrome/userChrome.css"), &chrome_css)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn round_corner_pair(canvas: &mut SurfaceCanvas, radius: f32, top: bool) {
+    let w = canvas.width() as i32;
+    let h = canvas.height() as i32;
+    if w < 16 || h < 8 || radius <= 0.5 {
+        return;
+    }
+    let r_ceil = (radius.ceil() as i32 + 1).min(w / 2).min(h);
+    let data = canvas.pixmap_mut().data_mut();
+    let stride = w as usize * 4;
+    let (y0, y1, cy) = if top {
+        (0, r_ceil, radius)
+    } else {
+        (h - r_ceil, h, h as f32 - radius)
+    };
+    let corners = [(0, r_ceil, radius), (w - r_ceil, w, w as f32 - radius)];
+
+    for (x_start, x_end, cx) in corners {
+        for py in y0..y1 {
+            let dy = (py as f32 + 0.5 - cy).abs();
+            for px in x_start..x_end {
+                let dx = (px as f32 + 0.5 - cx).abs();
+                let dist = dx.hypot(dy) - radius;
+                if dist >= 0.5 {
+                    let off = py as usize * stride + px as usize * 4;
+                    data[off] = 0;
+                    data[off + 1] = 0;
+                    data[off + 2] = 0;
+                    data[off + 3] = 0;
+                } else if dist > -0.5 {
+                    let cov = (0.5 - dist).clamp(0.0, 1.0);
+                    let off = py as usize * stride + px as usize * 4;
+                    data[off] = (f32::from(data[off]) * cov).round() as u8;
+                    data[off + 1] = (f32::from(data[off + 1]) * cov).round() as u8;
+                    data[off + 2] = (f32::from(data[off + 2]) * cov).round() as u8;
+                    data[off + 3] = (f32::from(data[off + 3]) * cov).round() as u8;
+                }
+            }
+        }
+    }
+}
+
+/// Applies crisp anti-aliased Windows 11 rounded outer window corners and a 1px border.
+pub fn apply_rounded_window_corners(
+    canvas: &mut SurfaceCanvas,
+    radius: f32,
+    border_color: ColorRgba,
+) {
+    let w = canvas.width() as i32;
+    let h = canvas.height() as i32;
+    if w < 16 || h < 16 || radius <= 0.5 {
+        return;
+    }
+    canvas.stroke_rounded_rect(
+        UiRect::new(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0),
+        radius,
+        1.0,
+        border_color,
+    );
+    round_corner_pair(canvas, radius, true);
+    round_corner_pair(canvas, radius, false);
+}
+
+/// Applies rounded outer corners and a 1px border across a split caption (`top`) and body (`bottom`).
+pub fn apply_rounded_top_bottom_corners(
+    top: &mut SurfaceCanvas,
+    bottom: &mut SurfaceCanvas,
+    radius: f32,
+    border_color: ColorRgba,
+) {
+    let w = top.width().min(bottom.width()) as f32;
+    let top_h = top.height() as f32;
+    let total_h = top_h + bottom.height() as f32;
+    if w < 16.0 || total_h < 16.0 || radius <= 0.5 {
+        return;
+    }
+    top.stroke_rounded_rect(
+        UiRect::new(0.5, 0.5, w - 1.0, total_h - 1.0),
+        radius,
+        1.0,
+        border_color,
+    );
+    bottom.stroke_rounded_rect(
+        UiRect::new(0.5, -top_h + 0.5, w - 1.0, total_h - 1.0),
+        radius,
+        1.0,
+        border_color,
+    );
+    round_corner_pair(top, radius, true);
+    round_corner_pair(bottom, radius, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_fluent_theme_generates_all_targets_and_is_idempotent() {
+        let tmp = std::env::temp_dir().join(format!("arenade_fluent_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let cfg_dir = tmp.join(".config");
+        let ff_profile = tmp.join(".mozilla/firefox/test.default-esr");
+        std::fs::create_dir_all(&ff_profile).unwrap();
+        std::fs::write(ff_profile.join("prefs.js"), "// test\n").unwrap();
+        std::fs::create_dir_all(cfg_dir.join("gtk-3.0")).unwrap();
+        std::fs::write(cfg_dir.join("gtk-3.0/gtk.css"), "@import 'colors.css';\n").unwrap();
+
+        let cfg = ArenaConfig::default();
+        sync_fluent_theme_in(&tmp, &cfg_dir, &cfg).unwrap();
+
+        let labwc_dir = tmp.join(".local/share/themes/ArenaDE-Fluent-Dark/labwc");
+        assert!(labwc_dir.join("themerc").is_file());
+        assert!(labwc_dir.join("close-active.svg").is_file());
+        assert!(labwc_dir.join("close_hover-active.svg").is_file());
+        assert!(labwc_dir.join("max_toggled_hover-inactive.svg").is_file());
+        assert!(cfg_dir.join("labwc/themerc-override").is_file());
+
+        let env = std::fs::read_to_string(cfg_dir.join("labwc/environment")).unwrap();
+        assert!(env.contains("MOZ_ENABLE_WAYLAND=1"));
+        assert!(env.contains("MOZ_GTK_TITLEBAR_DECORATION=client"));
+
+        let gtk3_css = std::fs::read_to_string(cfg_dir.join("gtk-3.0/gtk.css")).unwrap();
+        assert!(gtk3_css.contains("@import 'colors.css';"));
+        assert!(gtk3_css.contains("@import 'arenade-fluent.css';"));
+        assert!(cfg_dir.join("gtk-4.0/arenade-fluent.css").is_file());
+        assert!(cfg_dir.join("gtk-4.0/fluent/close-active.svg").is_file());
+
+        let user_js = std::fs::read_to_string(ff_profile.join("user.js")).unwrap();
+        assert!(user_js.contains("toolkit.legacyUserProfileCustomizations.stylesheets"));
+        assert!(user_js.contains("browser.tabs.inTitlebar"));
+        let user_chrome =
+            std::fs::read_to_string(ff_profile.join("chrome/userChrome.css")).unwrap();
+        assert!(user_chrome.contains(".titlebar-button"));
+        assert!(user_chrome.contains("Arena shared CPU titlebar material"));
+        assert!(user_chrome.contains("mica.png"));
+        assert!(user_chrome.contains("#C42B1C"));
+
+        // Second pass must be idempotent (no duplicate lines).
+        sync_fluent_theme_in(&tmp, &cfg_dir, &cfg).unwrap();
+        let gtk3_css_2 = std::fs::read_to_string(cfg_dir.join("gtk-3.0/gtk.css")).unwrap();
+        assert_eq!(gtk3_css_2.matches("arenade-fluent.css").count(), 1);
+        let user_js_2 = std::fs::read_to_string(ff_profile.join("user.js")).unwrap();
+        assert_eq!(user_js_2.matches("browser.tabs.inTitlebar").count(), 1);
+        let env_2 = std::fs::read_to_string(cfg_dir.join("labwc/environment")).unwrap();
+        assert_eq!(env_2.matches("MOZ_GTK_TITLEBAR_DECORATION=").count(), 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
