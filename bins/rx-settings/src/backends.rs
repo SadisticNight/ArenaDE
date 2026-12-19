@@ -472,9 +472,9 @@ pub fn read_connected_outputs() -> InlineStr<128> {
     out
 }
 
-/// Returns the default ArenaDE/LXQt global shortcuts set.
+/// Returns the native ArenaDE global shortcuts set.
 pub fn default_shortcuts() -> Vec<ShortcutItem> {
-    vec![
+    let mut items = vec![
         ShortcutItem {
             combo: InlineStr::from_str_truncate("Control+Alt+T"),
             comment: InlineStr::from_str_truncate("TArena"),
@@ -517,7 +517,22 @@ pub fn default_shortcuts() -> Vec<ShortcutItem> {
             is_dbus_path: false,
             enabled: true,
         },
-    ]
+    ];
+    for (combo, command, label) in core_ui::config::HARDWARE_SHORTCUTS {
+        if !items.iter().any(|item| {
+            core_ui::commands::normalize_shortcut_combo(item.combo.as_str())
+                == core_ui::commands::normalize_shortcut_combo(combo)
+        }) {
+            items.push(ShortcutItem {
+                combo: InlineStr::from_str_truncate(combo),
+                comment: InlineStr::from_str_truncate(label),
+                command: InlineStr::from_str_truncate(command),
+                is_dbus_path: false,
+                enabled: true,
+            });
+        }
+    }
+    items
 }
 
 pub fn load_shortcuts() -> Vec<ShortcutItem> {
@@ -525,9 +540,9 @@ pub fn load_shortcuts() -> Vec<ShortcutItem> {
     let Some(config_dir) = xdg_config_home() else {
         return default_shortcuts();
     };
-    let content = shortcuts_with_menu_default(
+    let content = core_ui::config::shortcuts_with_hardware_defaults(shortcuts_with_menu_default(
         core_ui::config::load_shortcut_config(&config_dir).unwrap_or_default(),
-    );
+    ));
 
     let mut cur: Option<ShortcutItem> = None;
     for raw in content.lines() {
@@ -604,8 +619,13 @@ pub fn save_shortcuts(items: &[ShortcutItem]) -> bool {
         return false;
     }
     let path = dir.join("globalkeyshortcuts.conf");
+    std::fs::write(path, render_shortcuts(items)).is_ok()
+}
+
+fn render_shortcuts(items: &[ShortcutItem]) -> String {
     let mut out = String::from("[General]\nAllowGrabBaseKeypad=true\nAllowGrabBaseSpecial=false\n");
     let _ = writeln!(out, "{MENU_SHORTCUT_SAVED}");
+    let _ = writeln!(out, "{}", core_ui::config::HARDWARE_SHORTCUTS_SAVED);
     for (idx, item) in items.iter().enumerate() {
         if item.combo.is_empty() || item.command.is_empty() {
             continue;
@@ -614,13 +634,34 @@ pub fn save_shortcuts(items: &[ShortcutItem]) -> bool {
         let _ = writeln!(out, "\n[{encoded}.{}]", idx + 1);
         let _ = writeln!(out, "Comment={}", item.comment.as_str());
         let _ = writeln!(out, "Enabled={}", item.enabled);
-        if item.is_dbus_path || item.command.as_str().starts_with('/') {
+        if item.is_dbus_path {
             let _ = writeln!(out, "path={}", item.command.as_str());
         } else {
             let _ = writeln!(out, "Exec={}", item.command.as_str());
         }
     }
-    std::fs::write(path, out).is_ok()
+    out
+}
+
+#[cfg(test)]
+mod shortcut_persistence_tests {
+    use super::*;
+
+    #[test]
+    fn absolute_commands_and_removed_defaults_survive_saving() {
+        let item = ShortcutItem {
+            combo: InlineStr::from_str_truncate("Super+F9"),
+            command: InlineStr::from_str_truncate("/usr/bin/example --flag"),
+            ..ShortcutItem::default()
+        };
+        let saved = render_shortcuts(&[item]);
+        assert!(saved.contains("Exec=/usr/bin/example --flag"));
+        assert!(!saved.contains("path="));
+        assert_eq!(
+            core_ui::config::shortcuts_with_hardware_defaults(saved.clone()),
+            saved
+        );
+    }
 }
 
 pub fn load_mime_associations() -> Vec<MimeAssocItem> {

@@ -4,11 +4,12 @@ use super::*;
 use core_ui::wlr_control::{
     apply_wlr_projection, list_wlr_outputs, set_wlr_primary_scale, WlrGammaState,
 };
-use core_ui::TextInputWidget;
+use core_ui::{TextInputWidget, WakeHandle};
+use std::sync::OnceLock;
 
 const WIDTH: u32 = 360;
 const HEIGHT: u32 = 420;
-const ICONS: [&str; 24] = [
+const ICONS: [&str; 26] = [
     "wifi_1",
     "bluetooth",
     "airplane",
@@ -31,8 +32,10 @@ const ICONS: [&str; 24] = [
     "color",
     "person_voice",
     "keyboard",
-    "speaker_0",
+    "speaker_mute",
     "checkmark",
+    "speaker_0",
+    "speaker_1",
 ];
 const NET_ICONS: [&str; 11] = [
     "ethernet",
@@ -58,14 +61,14 @@ pub enum Page {
     Sound,
     Password,
 }
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Row {
     id: InlineStr<96>,
     label: InlineStr<96>,
     active: bool,
     saved: bool,
 }
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Output {
     name: InlineStr<48>,
     id: u32,
@@ -74,7 +77,7 @@ struct Output {
     x: i32,
     y: i32,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Snapshot {
     access: [bool; 6],
     wifi: bool,
@@ -139,7 +142,8 @@ enum Action {
     Saver(bool),
     Night(bool),
     Volume(u8),
-    Mute,
+    Mute(bool),
+    AudioRefresh,
     Brightness(u8),
     Connect(InlineStr<96>, InlineStr<96>),
     ConnectSaved(InlineStr<96>),
@@ -155,6 +159,15 @@ enum Action {
     Effects,
     Settings(Page),
 }
+struct WorkerRequest {
+    action: Action,
+    page: Page,
+}
+#[derive(Debug)]
+struct AudioUpdate {
+    state: (Option<u8>, bool),
+    ok: bool,
+}
 pub struct QuickSettings {
     pub page: Page,
     second: bool,
@@ -163,9 +176,15 @@ pub struct QuickSettings {
     password: InlineStr<96>,
     network: InlineStr<96>,
     snapshot: Snapshot,
-    tx: Option<mpsc::SyncSender<Action>>,
+    tx: Option<mpsc::SyncSender<WorkerRequest>>,
     rx: Option<mpsc::Receiver<Snapshot>>,
-    icons: [InlineStr<192>; 24],
+    audio_tx: Option<mpsc::SyncSender<Action>>,
+    audio_rx: Option<mpsc::Receiver<AudioUpdate>>,
+    audio_queued: u8,
+    refresh_requested: bool,
+    brightness_target: Option<u8>,
+    waker: Arc<OnceLock<WakeHandle>>,
+    icons: [InlineStr<192>; 26],
     net_icons: [InlineStr<192>; 11],
     dragging: [bool; 2],
     pending_slider: [Option<u8>; 2],
@@ -195,10 +214,41 @@ impl QuickSettings {
         };
         let icons = std::array::from_fn(|i| resolve_icon(ICONS[i]));
         let net_icons = std::array::from_fn(|i| resolve_icon(NET_ICONS[i]));
+        let waker = Arc::new(OnceLock::new());
         let (tx, rx) = if live {
             let (tx, actions) = mpsc::sync_channel(8);
             let (updates, rx) = mpsc::sync_channel(1);
-            std::thread::spawn(move || worker(actions, updates));
+            let worker_waker = Arc::clone(&waker);
+            std::thread::spawn(move || worker(actions, updates, worker_waker));
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        let (audio_tx, audio_rx) = if live {
+            let (tx, actions) = mpsc::sync_channel(8);
+            let (updates, rx) = mpsc::sync_channel(8);
+            let worker_waker = Arc::clone(&waker);
+            std::thread::spawn(move || {
+                while let Ok(action) = actions.recv() {
+                    let ok = match action {
+                        Action::Volume(pct) => set_audio_volume(pct),
+                        Action::Mute(muted) => set_audio_mute(muted),
+                        _ => true,
+                    };
+                    if updates
+                        .send(AudioUpdate {
+                            state: read_audio(),
+                            ok,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    if let Some(waker) = worker_waker.get() {
+                        waker.wake();
+                    }
+                }
+            });
             (Some(tx), Some(rx))
         } else {
             (None, None)
@@ -213,6 +263,12 @@ impl QuickSettings {
             snapshot: Snapshot::default(),
             tx,
             rx,
+            audio_tx,
+            audio_rx,
+            audio_queued: 0,
+            refresh_requested: false,
+            brightness_target: None,
+            waker,
             icons,
             net_icons,
             dragging: [false; 2],
@@ -247,7 +303,7 @@ impl QuickSettings {
             if i == 0 {
                 self.draw_network_icon(canvas, cache, theme, rect, sni_icon, network);
             } else {
-                let icon = if self.snapshot.muted { 22 } else { 12 };
+                let icon = self.volume_icon();
                 self.icon(canvas, cache, theme, icon, rect);
             }
         }
@@ -286,22 +342,65 @@ impl QuickSettings {
             theme.text_primary,
         );
     }
+    fn volume_icon(&self) -> usize {
+        match (self.snapshot.muted, self.snapshot.volume.unwrap_or(0)) {
+            (true, _) => 22,
+            (_, 0) => 24,
+            (_, 1..=49) => 25,
+            _ => 12,
+        }
+    }
+    pub fn set_waker(&self, waker: WakeHandle) {
+        let _ = self.waker.set(waker);
+    }
+    pub fn refresh_audio(&mut self) {
+        if self.audio_queued == 0 {
+            self.send(Action::AudioRefresh);
+        }
+    }
     pub fn open(&mut self) {
         self.page = Page::Home;
         self.offset = 0;
         self.focus = 0;
         self.snapshot.notice = InlineStr::new();
         self.last_refresh = Instant::now();
+        self.refresh_audio();
         self.send(Action::Refresh);
     }
     fn send(&mut self, action: Action) {
-        if self.queued_actions > 0 && matches!(action, Action::Refresh | Action::Scan(_)) {
+        if matches!(
+            action,
+            Action::Volume(_) | Action::Mute(_) | Action::AudioRefresh
+        ) {
+            // Audio never waits for network, Bluetooth or display discovery.
+            if let Some(tx) = &self.audio_tx {
+                if tx.try_send(action).is_ok() {
+                    self.audio_queued = self.audio_queued.saturating_add(1);
+                } else {
+                    self.snapshot.notice =
+                        InlineStr::from_str_truncate("Audio ocupado; vuelve a intentarlo");
+                }
+            }
+            return;
+        }
+        if self.queued_actions > 0 && matches!(action, Action::Refresh) {
+            // Keep the latest page refresh instead of losing it during a slow operation.
+            self.refresh_requested = true;
+            return;
+        }
+        if self.queued_actions > 0 && matches!(action, Action::Scan(_)) {
             return;
         }
         if let Some(tx) = &self.tx {
-            match tx.try_send(action) {
+            match tx.try_send(WorkerRequest {
+                action,
+                page: self.page,
+            }) {
                 Ok(()) => {
                     self.queued_actions = self.queued_actions.saturating_add(1);
+                    if let Action::Brightness(pct) = action {
+                        self.brightness_target = Some(pct);
+                    }
                 }
                 Err(_) => {
                     self.snapshot.notice =
@@ -311,31 +410,65 @@ impl QuickSettings {
         }
     }
     pub fn tick(&mut self, open: bool) -> bool {
-        let mut changed = false;
+        let before = self.snapshot;
         if let Some(rx) = &self.rx {
             while let Ok(s) = rx.try_recv() {
                 self.queued_actions = self.queued_actions.saturating_sub(1);
+                let audio = (self.snapshot.volume, self.snapshot.muted);
                 self.snapshot = s;
+                (self.snapshot.volume, self.snapshot.muted) = audio;
+                if self.queued_actions == 0 {
+                    self.brightness_target = None;
+                } else if let Some(pct) = self.brightness_target {
+                    self.snapshot.brightness = Some(pct);
+                }
                 if let Some(pct) = self.pending_slider[0] {
                     self.snapshot.brightness = Some(pct);
                 }
                 if let Some(pct) = self.pending_slider[1] {
                     self.snapshot.volume = Some(pct);
                 }
-                changed = true;
             }
         }
+        if let Some(rx) = &self.audio_rx {
+            while let Ok(AudioUpdate {
+                state: (volume, muted),
+                ok,
+            }) = rx.try_recv()
+            {
+                self.audio_queued = self.audio_queued.saturating_sub(1);
+                if self.audio_queued == 0 && self.pending_slider[1].is_none() {
+                    self.snapshot.volume = volume;
+                    self.snapshot.muted = muted;
+                }
+                if !ok {
+                    self.snapshot.notice =
+                        InlineStr::from_str_truncate("No se pudo cambiar el audio");
+                }
+            }
+        }
+        if self.audio_queued == 0 {
+            if let Some(pct) = self.pending_slider[1].take() {
+                self.send(Action::Volume(pct));
+            }
+        }
+        // Fallback for hardware/services without a subscription here, only while visible.
         if open && self.last_refresh.elapsed() >= Duration::from_secs(5) {
             self.last_refresh = Instant::now();
+            self.refresh_requested = true;
+        }
+        if self.refresh_requested && self.queued_actions == 0 {
+            self.refresh_requested = false;
             self.send(Action::Refresh);
         }
-        changed
+        self.snapshot != before
     }
     fn navigate(&mut self, page: Page) {
         self.page = page;
         if matches!(page, Page::Wifi | Page::Bluetooth) {
             self.send(Action::Scan(page));
         }
+        self.send(Action::Refresh);
         self.offset = 0;
         self.focus = 0;
         self.password = InlineStr::new();
@@ -911,21 +1044,14 @@ impl QuickSettings {
         } else {
             self.snapshot.volume
         };
-        let icon = if index == 0 {
-            11
-        } else if self.snapshot.muted {
-            22
-        } else {
-            12
-        };
         let ir = UiRect::new(18.0, y + 5.0, 24.0, 24.0);
         if index == 1 && ir.contains(input.pointer_pos.0, input.pointer_pos.1) {
             canvas.fill_rounded_rect(ir, 4.0, theme.bg_hover);
         }
-        self.icon(canvas, cache, theme, icon, ir.inset(1.0));
         if index == 1 && self.hit(ir, input, 15) {
+            self.pending_slider[1] = None;
             self.snapshot.muted = !self.snapshot.muted;
-            self.send(Action::Mute);
+            self.send(Action::Mute(self.snapshot.muted));
         }
         let mut val = value.unwrap_or(0) as f32;
         let slider = SliderWidget {
@@ -945,12 +1071,18 @@ impl QuickSettings {
                 self.snapshot.brightness = Some(pct);
             } else {
                 self.snapshot.volume = Some(pct);
+                self.snapshot.muted = false;
             }
             self.pending_slider[index] = Some(pct);
+            if index == 1 && self.audio_queued == 0 {
+                self.pending_slider[1] = None;
+                self.send(Action::Volume(pct));
+            }
         }
         if (input.pointer_just_released
             || (self.focus == 13 + index && (input.key_left || input.key_right)))
             && value.is_some()
+            && (index == 0 || self.audio_queued == 0)
         {
             if let Some(pct) = self.pending_slider[index].take() {
                 self.send(if index == 0 {
@@ -960,6 +1092,8 @@ impl QuickSettings {
                 });
             }
         }
+        let icon = if index == 0 { 11 } else { self.volume_icon() };
+        self.icon(canvas, cache, theme, icon, ir.inset(1.0));
         if value.is_none() {
             Self::muted_label(
                 canvas,
@@ -1560,6 +1694,33 @@ fn output(program: &str, args: &[&str]) -> Option<String> {
 fn run(program: &str, args: &[&str]) -> bool {
     output(program, args).is_some()
 }
+fn read_audio() -> (Option<u8>, bool) {
+    if let Some(raw) = output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
+        let volume = raw
+            .split_whitespace()
+            .find_map(|v| v.parse::<f32>().ok())
+            .map(|v| (v * 100.0).round().clamp(0.0, 100.0) as u8);
+        return (volume, raw.contains("MUTED"));
+    }
+    let volume = output("pactl", &["get-sink-volume", "@DEFAULT_SINK@"]).and_then(|raw| {
+        raw.split_whitespace()
+            .find_map(|v| v.strip_suffix('%')?.parse::<u8>().ok())
+    });
+    let muted =
+        output("pactl", &["get-sink-mute", "@DEFAULT_SINK@"]).is_some_and(|v| v.contains("yes"));
+    (volume, muted)
+}
+fn set_audio_mute(muted: bool) -> bool {
+    let value = if muted { "1" } else { "0" };
+    run("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", value])
+        || run("pactl", &["set-sink-mute", "@DEFAULT_SINK@", value])
+}
+fn set_audio_volume(pct: u8) -> bool {
+    let value = format!("{pct}%");
+    (run("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &value])
+        || run("pactl", &["set-sink-volume", "@DEFAULT_SINK@", &value]))
+        && set_audio_mute(false)
+}
 fn launch(program: &str, args: &[&str]) -> bool {
     let mut command = if program.starts_with("rx-") {
         core_ui::applet_command(program)
@@ -1628,16 +1789,21 @@ impl WorkerBackend {
         gamma.apply(self.sw_brightness, self.night_light, self.color_filter)
     }
 }
-fn read_snapshot(backend: &WorkerBackend) -> Snapshot {
+fn read_snapshot(backend: &WorkerBackend, page: Page, previous: &Snapshot) -> Snapshot {
     let wired = output("nmcli", &["-t", "-f", "TYPE,STATE", "device"])
         .is_some_and(|raw| raw.lines().any(|l| l.starts_with("ethernet:connected")));
     let mut s = Snapshot {
         wifi: output("nmcli", &["radio", "wifi"]).is_some_and(|v| v.trim() == "enabled"),
         wired,
         has_bluetooth: bluetooth_available(),
-        ..Snapshot::default()
+        notice: InlineStr::new(),
+        ..*previous
     };
-    if s.wifi {
+    if matches!(page, Page::Home | Page::Wifi) {
+        s.networks = [Row::default(); 16];
+        s.network_len = 0;
+    }
+    if s.wifi && matches!(page, Page::Home | Page::Wifi) {
         let saved_conns =
             output("nmcli", &["-t", "-f", "NAME", "connection", "show"]).unwrap_or_default();
         if let Some(raw) = output(
@@ -1681,9 +1847,14 @@ fn read_snapshot(backend: &WorkerBackend) -> Snapshot {
             }
         }
     }
+    s.bluetooth = false;
+    if page == Page::Bluetooth {
+        s.devices = [Row::default(); 12];
+        s.device_len = 0;
+    }
     if s.has_bluetooth {
         s.bluetooth = output("bluetoothctl", &["show"]).is_some_and(|v| v.contains("Powered: yes"));
-        if s.bluetooth {
+        if s.bluetooth && page == Page::Bluetooth {
             let connected = output("bluetoothctl", &["devices", "Connected"]).unwrap_or_default();
             if let Some(raw) = output("bluetoothctl", &["devices"]) {
                 for line in raw.lines().take(12) {
@@ -1722,13 +1893,6 @@ fn read_snapshot(backend: &WorkerBackend) -> Snapshot {
         )
         .is_some_and(|v| v.trim() == "true");
     }
-    if let Some(raw) = output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
-        s.volume = raw
-            .split_whitespace()
-            .find_map(|v| v.parse::<f32>().ok())
-            .map(|v| (v * 100.0).round().clamp(0.0, 100.0) as u8);
-        s.muted = raw.contains("MUTED");
-    }
     let default = output("pactl", &["get-default-sink"]).unwrap_or_default();
     s.access[0] = backend.zoomed;
     s.access[1] = backend.color_filter;
@@ -1738,27 +1902,33 @@ fn read_snapshot(backend: &WorkerBackend) -> Snapshot {
     s.access[5] = backend.sticky_keys;
     s.spatial =
         default.trim() == "arenade_spatial" || output("pgrep", &["-x", "easyeffects"]).is_some();
-    if let Some(raw) = output("pactl", &["list", "sinks"]) {
-        for line in raw.lines() {
-            let line = line.trim();
-            if let Some(name) = line.strip_prefix("Name: ") {
-                if s.sink_len == 12 {
-                    break;
-                }
-                s.sinks[s.sink_len] = Row {
-                    id: InlineStr::from_str_truncate(name),
-                    label: InlineStr::from_str_truncate(name),
-                    active: name == default.trim(),
-                    saved: false,
-                };
-                s.sink_len += 1;
-            } else if let Some(label) = line.strip_prefix("Description: ") {
-                if s.sink_len > 0 {
-                    s.sinks[s.sink_len - 1].label = InlineStr::from_str_truncate(label);
+    if page == Page::Sound {
+        s.sinks = [Row::default(); 12];
+        s.sink_len = 0;
+        if let Some(raw) = output("pactl", &["list", "sinks"]) {
+            for line in raw.lines() {
+                let line = line.trim();
+                if let Some(name) = line.strip_prefix("Name: ") {
+                    if s.sink_len == 12 {
+                        break;
+                    }
+                    s.sinks[s.sink_len] = Row {
+                        id: InlineStr::from_str_truncate(name),
+                        label: InlineStr::from_str_truncate(name),
+                        active: name == default.trim(),
+                        saved: false,
+                    };
+                    s.sink_len += 1;
+                } else if let Some(label) = line.strip_prefix("Description: ") {
+                    if s.sink_len > 0 {
+                        s.sinks[s.sink_len - 1].label = InlineStr::from_str_truncate(label);
+                    }
                 }
             }
         }
     }
+    s.has_hw_backlight = false;
+    s.brightness = None;
     if let Some(hw) = read_hw_backlight() {
         s.has_hw_backlight = true;
         s.brightness = Some(hw);
@@ -1766,6 +1936,7 @@ fn read_snapshot(backend: &WorkerBackend) -> Snapshot {
         s.has_hw_backlight = false;
         s.brightness = Some(backend.sw_brightness);
     }
+    s.battery = InlineStr::from_str_truncate("Sin batería");
     if let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") {
         for entry in entries.flatten() {
             if let Ok(raw) = std::fs::read_to_string(entry.path().join("capacity")) {
@@ -1774,20 +1945,24 @@ fn read_snapshot(backend: &WorkerBackend) -> Snapshot {
             }
         }
     }
-    if let Some(heads) = list_wlr_outputs() {
-        for head in heads.into_iter().take(4) {
-            s.outputs[s.output_len] = Output {
-                name: head.name,
-                id: s.output_len as u32 + 1,
-                width: head.width,
-                enabled: head.enabled,
-                x: head.x,
-                y: head.y,
-            };
-            s.output_len += 1;
+    if page == Page::Project {
+        s.outputs = [Output::default(); 4];
+        s.output_len = 0;
+        if let Some(heads) = list_wlr_outputs() {
+            for head in heads.into_iter().take(4) {
+                s.outputs[s.output_len] = Output {
+                    name: head.name,
+                    id: s.output_len as u32 + 1,
+                    width: head.width,
+                    enabled: head.enabled,
+                    x: head.x,
+                    y: head.y,
+                };
+                s.output_len += 1;
+            }
+        } else if let Some(raw) = output("kscreen-doctor", &["-o"]) {
+            parse_outputs(&raw, &mut s);
         }
-    } else if let Some(raw) = output("kscreen-doctor", &["-o"]) {
-        parse_outputs(&raw, &mut s);
     }
     s
 }
@@ -1947,11 +2122,9 @@ fn perform(action: Action, s: &Snapshot, backend: &mut WorkerBackend) -> Result<
                 ) && run("qdbus6", &["org.kde.KWin", "/KWin", "reconfigure"])
             }
         }
-        Action::Volume(pct) => run(
-            "wpctl",
-            &["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{pct}%")],
-        ),
-        Action::Mute => run("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]),
+        Action::Volume(pct) => set_audio_volume(pct),
+        Action::Mute(muted) => set_audio_mute(muted),
+        Action::AudioRefresh => true,
         Action::Brightness(pct) => {
             if s.has_hw_backlight {
                 run("brightnessctl", &["set", &format!("{}%", pct.max(1))])
@@ -2247,18 +2420,33 @@ fn perform(action: Action, s: &Snapshot, backend: &mut WorkerBackend) -> Result<
         Err("No se pudo aplicar; revisa el dispositivo o los permisos")
     }
 }
-fn worker(actions: mpsc::Receiver<Action>, updates: mpsc::SyncSender<Snapshot>) {
+fn worker(
+    actions: mpsc::Receiver<WorkerRequest>,
+    updates: mpsc::SyncSender<Snapshot>,
+    waker: Arc<OnceLock<WakeHandle>>,
+) {
     let mut backend = WorkerBackend::new();
-    while let Ok(action) = actions.recv() {
-        let mut current = read_snapshot(&backend);
+    let mut current = Snapshot::default();
+    let mut initialized = false;
+    while let Ok(WorkerRequest { action, page }) = actions.recv() {
+        if !initialized && !matches!(action, Action::Refresh) {
+            current = read_snapshot(&backend, page, &current);
+        }
         let result = perform(action, &current, &mut backend);
-        current = read_snapshot(&backend);
+        // Launch-only actions do not change the controls and need no hardware rescan.
+        if !matches!(action, Action::Settings(_) | Action::Effects | Action::Cast) {
+            current = read_snapshot(&backend, page, &current);
+            initialized = true;
+        }
         current.notice = InlineStr::from_str_truncate(match result {
             Ok(()) => "",
             Err(msg) => msg,
         });
         if updates.send(current).is_err() {
             break;
+        }
+        if let Some(waker) = waker.get() {
+            waker.wake();
         }
     }
 }
@@ -2389,20 +2577,20 @@ mod tests {
         let mut cache = IconCache::new("Adwaita");
         let theme = Theme::lxqt_light();
         let (tx, rx) = mpsc::sync_channel(8);
-        ui.tx = Some(tx);
+        ui.audio_tx = Some(tx);
         ui.second = true;
         let mut input = InputState::new();
         input.pointer_pos = (100.0, 310.0);
         input.pointer_pressed = true;
         input.pointer_just_pressed = true;
         arena.scope(|b| assert!(ui.draw(&mut canvas, &mut text, &mut cache, &input, &theme, b)));
-        assert!(ui.pending_slider[1].is_some());
-        assert!(rx.try_recv().is_err());
+        assert!(matches!(rx.try_recv(), Ok(Action::Volume(_))));
+        assert!(ui.pending_slider[1].is_none());
         input = InputState::new();
         input.pointer_pos = (0.0, 0.0);
         input.pointer_just_released = true;
         arena.scope(|b| assert!(ui.draw(&mut canvas, &mut text, &mut cache, &input, &theme, b)));
-        assert!(matches!(rx.try_recv(), Ok(Action::Volume(_))));
+        assert!(rx.try_recv().is_err());
         assert!(ui.pending_slider[1].is_none());
         // Slot 6 (bottom-right) on page 2 is empty and must not trigger anything.
         input = InputState::new();
@@ -2428,6 +2616,165 @@ mod tests {
                 .unwrap();
         }
     }
+    #[test]
+    fn audio_drag_coalesces_and_ignores_stale_updates() {
+        let mut ui = sample();
+        ui.snapshot.muted = true;
+        assert_eq!(ui.volume_icon(), 22);
+        let (tx, actions) = mpsc::sync_channel(8);
+        let (updates, rx) = mpsc::sync_channel(8);
+        ui.audio_tx = Some(tx);
+        ui.audio_rx = Some(rx);
+        let mut arena = CycleArena::new();
+        let mut canvas = SurfaceCanvas::new(WIDTH, HEIGHT).unwrap();
+        let mut text = TextEngine::new();
+        let mut cache = IconCache::new("Adwaita");
+        let theme = Theme::lxqt_dark();
+        let mut input = InputState::new();
+        input.pointer_pos = (100.0, 310.0);
+        input.pointer_pressed = true;
+        input.pointer_just_pressed = true;
+        arena.scope(|b| ui.draw(&mut canvas, &mut text, &mut cache, &input, &theme, b));
+        assert!(!ui.snapshot.muted);
+        ui.tick(false);
+        assert!(matches!(actions.try_recv(), Ok(Action::Volume(_))));
+        input.pointer_just_pressed = false;
+        input.pointer_pos = (200.0, 310.0);
+        arena.scope(|b| ui.draw(&mut canvas, &mut text, &mut cache, &input, &theme, b));
+        let target = ui.snapshot.volume;
+        ui.tick(false);
+        assert!(actions.try_recv().is_err());
+        updates
+            .send(AudioUpdate {
+                state: (Some(10), true),
+                ok: true,
+            })
+            .unwrap();
+        ui.tick(false);
+        assert_eq!(ui.snapshot.volume, target);
+        assert!(!ui.snapshot.muted);
+        assert!(matches!(actions.try_recv(), Ok(Action::Volume(pct)) if Some(pct) == target));
+        for (volume, muted, icon) in [
+            (0, false, 24),
+            (20, false, 25),
+            (80, false, 12),
+            (80, true, 22),
+        ] {
+            ui.snapshot.volume = Some(volume);
+            ui.snapshot.muted = muted;
+            assert_eq!(ui.volume_icon(), icon);
+        }
+    }
+    #[test]
+    fn unchanged_and_coalesced_responses_do_not_request_redraws() {
+        let mut ui = sample();
+        let (updates, rx) = mpsc::sync_channel(2);
+        ui.rx = Some(rx);
+        ui.queued_actions = 1;
+        assert!(updates.send(ui.snapshot).is_ok());
+        assert!(!ui.tick(false));
+        assert_eq!(ui.queued_actions, 0);
+        assert!(!ui.tick(false));
+
+        let (audio, rx) = mpsc::sync_channel(2);
+        ui.audio_rx = Some(rx);
+        ui.audio_queued = 2;
+        assert!(audio
+            .send(AudioUpdate {
+                state: (Some(10), true),
+                ok: true
+            })
+            .is_ok());
+        assert!(audio
+            .send(AudioUpdate {
+                state: (ui.snapshot.volume, ui.snapshot.muted),
+                ok: true
+            })
+            .is_ok());
+        assert!(!ui.tick(false));
+        assert_eq!(ui.audio_queued, 0);
+        assert!(audio
+            .send(AudioUpdate {
+                state: (Some(30), false),
+                ok: true
+            })
+            .is_ok());
+        assert!(ui.tick(false));
+        assert!(!ui.tick(false));
+    }
+
+    #[test]
+    fn page_refresh_survives_an_in_flight_operation_and_uses_latest_page() {
+        let mut ui = sample();
+        let (tx, requests) = mpsc::sync_channel(8);
+        let (updates, rx) = mpsc::sync_channel(1);
+        ui.tx = Some(tx);
+        ui.rx = Some(rx);
+        ui.send(Action::Refresh);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(WorkerRequest {
+                action: Action::Refresh,
+                page: Page::Home
+            })
+        ));
+        ui.navigate(Page::Sound);
+        ui.navigate(Page::Project);
+        assert!(requests.try_recv().is_err());
+        assert!(updates.send(ui.snapshot).is_ok());
+        assert!(!ui.tick(false));
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(WorkerRequest {
+                action: Action::Refresh,
+                page: Page::Project
+            })
+        ));
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn older_brightness_reply_cannot_undo_a_newer_requested_value() {
+        let mut ui = sample();
+        let (tx, _requests) = mpsc::sync_channel(8);
+        let (updates, rx) = mpsc::sync_channel(1);
+        ui.tx = Some(tx);
+        ui.rx = Some(rx);
+        ui.send(Action::Brightness(30));
+        ui.send(Action::Brightness(80));
+        ui.snapshot.brightness = Some(80);
+        let mut reply = ui.snapshot;
+        reply.brightness = Some(30);
+        assert!(updates.send(reply).is_ok());
+        assert!(!ui.tick(false));
+        assert_eq!(ui.snapshot.brightness, Some(80));
+        reply.brightness = Some(75); // Backend may round the final requested level.
+        assert!(updates.send(reply).is_ok());
+        assert!(ui.tick(false));
+        assert_eq!(ui.snapshot.brightness, Some(75));
+        assert!(ui.brightness_target.is_none());
+    }
+
+    #[test]
+    fn closed_settings_do_not_schedule_periodic_discovery() {
+        let mut ui = sample();
+        let (tx, requests) = mpsc::sync_channel(8);
+        ui.tx = Some(tx);
+        ui.last_refresh = Instant::now() - Duration::from_secs(6);
+        assert!(!ui.tick(false));
+        assert!(requests.try_recv().is_err());
+        assert!(!ui.tick(true));
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(WorkerRequest {
+                action: Action::Refresh,
+                ..
+            })
+        ));
+        assert!(!ui.tick(true));
+        assert!(requests.try_recv().is_err());
+    }
+
     #[test]
     fn fluent_assets_are_present_and_render() {
         let ui = sample();

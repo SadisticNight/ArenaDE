@@ -85,6 +85,21 @@ fn keysym_shortcut_name(keysym: Keysym) -> Option<&'static str> {
         Keysym::Up => Some("Up"),
         Keysym::Down => Some("Down"),
         Keysym::Print => Some("Print"),
+        Keysym::XF86_AudioRaiseVolume => Some("XF86AudioRaiseVolume"),
+        Keysym::XF86_AudioLowerVolume => Some("XF86AudioLowerVolume"),
+        Keysym::XF86_AudioMute => Some("XF86AudioMute"),
+        Keysym::XF86_AudioMicMute => Some("XF86AudioMicMute"),
+        Keysym::XF86_MonBrightnessUp => Some("XF86MonBrightnessUp"),
+        Keysym::XF86_MonBrightnessDown => Some("XF86MonBrightnessDown"),
+        Keysym::XF86_AudioPlay => Some("XF86AudioPlay"),
+        Keysym::XF86_AudioPause => Some("XF86AudioPause"),
+        Keysym::XF86_AudioStop => Some("XF86AudioStop"),
+        Keysym::XF86_AudioNext => Some("XF86AudioNext"),
+        Keysym::XF86_AudioPrev => Some("XF86AudioPrev"),
+        Keysym::XF86_KbdBrightnessUp => Some("XF86KbdBrightnessUp"),
+        Keysym::XF86_KbdBrightnessDown => Some("XF86KbdBrightnessDown"),
+        Keysym::XF86_KbdLightOnOff => Some("XF86KbdLightOnOff"),
+
         _ => None,
     }
 }
@@ -172,7 +187,7 @@ impl InputState {
     }
 
     fn record_captured_shortcut(&mut self, event: &KeyEvent) {
-        let mut key_buf = InlineStr::<16>::new();
+        let mut key_buf = InlineStr::<40>::new();
         if let Some(named) = keysym_shortcut_name(event.keysym) {
             key_buf.push_str_truncate(named);
         } else if matches!(
@@ -225,5 +240,28 @@ impl InputState {
             self.captured_shortcut.push_str_truncate("Super+");
         }
         self.captured_shortcut.push_str_truncate(key_buf.as_str());
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn hardware_names_fit_without_truncation() {
+        for (key, expected) in [
+            (Keysym::XF86_AudioRaiseVolume, "XF86AudioRaiseVolume"),
+            (Keysym::XF86_MonBrightnessDown, "XF86MonBrightnessDown"),
+            (Keysym::XF86_AudioPlay, "XF86AudioPlay"),
+        ] {
+            let mut input = InputState::new();
+            input.record_captured_shortcut(&KeyEvent {
+                time: 0,
+                keysym: key,
+                raw_code: 1,
+                utf8: None,
+            });
+            assert_eq!(input.captured_shortcut.as_str(), expected);
+        }
     }
 }

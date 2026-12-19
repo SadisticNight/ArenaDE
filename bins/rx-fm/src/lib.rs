@@ -2463,7 +2463,11 @@ impl XdgAppHandler for FmApp {
         } else {
             false
         };
-        if !overlay_open && !editing_inline && !filename_editing && input.captured_shortcut.as_str() == "F5" {
+        if !overlay_open
+            && !editing_inline
+            && !filename_editing
+            && input.captured_shortcut.as_str() == "F5"
+        {
             self.reload_dir();
         } else if !overlay_open && !editing_inline && !filename_editing {
             let cwd_buf = CycleArena::alloc_str(bump, &self.tab().cwd.to_string_lossy());

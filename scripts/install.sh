@@ -353,7 +353,7 @@ if labwc.is_file():
         decoration = core.find("decoration")
         if decoration is None:
             decoration = ET.SubElement(core, "decoration")
-        decoration.text = "client"
+        decoration.text = "server"
         tree.write(labwc, encoding="utf-8", xml_declaration=True)
 config.write_text(text)
 PYAPPEARANCE

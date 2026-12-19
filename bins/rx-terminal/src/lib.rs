@@ -3141,6 +3141,15 @@ impl Terminal {
             }
         }
 
+        if self
+            .active_tab_ref()
+            .settings_ui
+            .as_ref()
+            .is_some_and(SettingsUiState::dropdown_open)
+        {
+            return true;
+        }
+
         // CSD 6px window resize edges
         if matches!(kind, Press { button: 272, .. }) && x.is_finite() && y.is_finite() {
             if let Some((edge, _)) = hit_test_resize_edge(
@@ -3463,16 +3472,27 @@ impl XdgAppHandler for Terminal {
         } else {
             None
         };
-        match (scroll_due, blink_due) {
+        let dropdown_due = self
+            .active_tab_ref()
+            .settings_ui
+            .as_ref()
+            .and_then(SettingsUiState::dropdown_next_frame);
+        let terminal_due = match (scroll_due, blink_due) {
             (Some(a), Some(b)) => Some(a.min(b).saturating_duration_since(now)),
             (Some(a), None) | (None, Some(a)) => Some(a.saturating_duration_since(now)),
             (None, None) => None,
-        }
+        };
+        terminal_due.into_iter().chain(dropdown_due).min()
     }
 
     fn on_timer_ready(&mut self) -> bool {
         let now = Instant::now();
-        let mut redraw = false;
+        let mut redraw = self
+            .active_tab_ref()
+            .settings_ui
+            .as_ref()
+            .and_then(SettingsUiState::dropdown_next_frame)
+            .is_some();
         {
             let pane = self.active_pane_mut();
             if let Some((dir, interval, deadline)) = pane.mouse.autoscroll {
@@ -3509,6 +3529,15 @@ impl XdgAppHandler for Terminal {
     }
 
     fn keyboard_event(&mut self, event: &KeyEvent, input: &InputState) -> bool {
+        if self
+            .active_tab_ref()
+            .settings_ui
+            .as_ref()
+            .is_some_and(SettingsUiState::dropdown_open)
+        {
+            // Let core-ui accumulate navigation keys for the settings popup.
+            return false;
+        }
         if self.about_open {
             if event.keysym == Keysym::Escape || event.keysym == Keysym::Return {
                 self.about_open = false;

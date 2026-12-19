@@ -10,6 +10,7 @@ mod network;
 mod previews;
 mod quick_settings;
 mod settings;
+mod task_icons;
 mod tray;
 mod widget_board;
 
@@ -56,7 +57,7 @@ struct ToplevelSlot {
     id: InlineStr<32>,
     app_id: InlineStr<64>,
     title: InlineStr<96>,
-    icon_name: InlineStr<48>,
+    icon_name: InlineStr<96>,
     desktop: Option<usize>,
     desktop_ids: Option<[InlineStr<64>; MAX_WINDOW_DESKTOPS]>,
     active: bool,
@@ -68,7 +69,11 @@ impl ToplevelSlot {
     fn app_group(&self) -> AppGroup {
         AppGroup {
             id: self.id,
-            app_id: self.app_id,
+            app_id: if separate_vm_task(self.app_id.as_str(), self.title.as_str()) {
+                InlineStr::new()
+            } else {
+                self.app_id
+            },
         }
     }
 
@@ -101,7 +106,7 @@ impl Default for DirMenuEntry {
     }
 }
 
-fn parse_desktop_icon(raw: &str, match_wm_class: Option<&str>) -> Option<InlineStr<48>> {
+fn parse_desktop_icon(raw: &str, match_wm_class: Option<&str>) -> Option<InlineStr<96>> {
     let mut in_main = false;
     let mut icon: Option<&str> = None;
     let mut wm_matches = match_wm_class.is_none();
@@ -139,7 +144,7 @@ fn parse_desktop_icon(raw: &str, match_wm_class: Option<&str>) -> Option<InlineS
 const BURP_WINDOW_CLASS: &str = "install4j-burp-StartBurp";
 const BURP_BROWSER_CLASS: &str = "burp-browser";
 
-fn resolve_app_icon(app_id: &str) -> InlineStr<48> {
+fn resolve_app_icon(app_id: &str) -> InlineStr<96> {
     if app_id.eq_ignore_ascii_case(BURP_BROWSER_CLASS) {
         return InlineStr::from_str_truncate("chromium");
     }
@@ -147,27 +152,26 @@ fn resolve_app_icon(app_id: &str) -> InlineStr<48> {
     if app_id.is_empty() {
         return InlineStr::from_str_truncate("application-x-executable");
     }
-    let home = std::env::var("HOME").unwrap_or_default();
-    let local_apps = format!("{home}/.local/share/applications");
+    let dirs = core_ui::applications::application_dirs();
+    let app_id = app_id.strip_suffix(".desktop").unwrap_or(app_id);
     let lower = app_id.to_ascii_lowercase();
     let prefix = lower.split('-').next().unwrap_or(&lower);
-    let candidates = [
-        format!("{local_apps}/{app_id}.desktop"),
-        format!("{local_apps}/{lower}.desktop"),
-        format!("/usr/share/applications/{app_id}.desktop"),
-        format!("/usr/share/applications/{lower}.desktop"),
-        format!("/usr/share/applications/kali-{lower}.desktop"),
-        format!("/usr/share/applications/kali-{prefix}.desktop"),
-    ];
-    for path in &candidates {
-        if let Ok(raw) = std::fs::read_to_string(path) {
-            if let Some(icon) = parse_desktop_icon(&raw, None) {
-                return icon;
+    for dir in &dirs {
+        for name in [
+            format!("{app_id}.desktop"),
+            format!("{lower}.desktop"),
+            format!("kali-{lower}.desktop"),
+            format!("kali-{prefix}.desktop"),
+        ] {
+            if let Ok(raw) = std::fs::read_to_string(dir.join(name)) {
+                if let Some(icon) = parse_desktop_icon(&raw, None) {
+                    return icon;
+                }
             }
         }
     }
-    // Fallback: match StartupWMClass against installed .desktop entries (e.g. ghidra-Ghidra -> kali-ghidra.desktop).
-    for dir in [&local_apps, "/usr/share/applications"] {
+    // Match window classes when the desktop filename differs from the app ID.
+    for dir in &dirs {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
@@ -291,6 +295,35 @@ fn preview_target(
     }
 }
 
+// Only console identities bypass grouping; manager windows keep the normal policy.
+// Shared/ambiguous IDs stay grouped unless there is a known console title marker.
+fn separate_vm_task(app_id: &str, title: &str) -> bool {
+    let app_id = app_id.strip_suffix(".desktop").unwrap_or(app_id);
+    [
+        "VirtualBoxVM",
+        "VirtualBox Machine",
+        "virtualbox-machine",
+        "vmware-vmx",
+        "vmware-mks",
+        "vmware-view",
+        "vmplayer",
+        "virt-viewer",
+        "remote-viewer",
+        "qemu",
+    ]
+    .iter()
+    .any(|id| app_id.eq_ignore_ascii_case(id))
+        || app_id
+            .get(..12)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("qemu-system-"))
+        || (["VirtualBox", "org.virtualbox.VirtualBox"]
+            .iter()
+            .any(|id| app_id.eq_ignore_ascii_case(id))
+            && title.contains('[')
+            && title.contains("] - ")
+            && (title.ends_with("VirtualBox") || title.ends_with("VirtualBoxVM")))
+}
+
 #[derive(Clone, Copy)]
 struct AppGroup {
     id: InlineStr<32>,
@@ -370,6 +403,9 @@ struct AppDrag {
 }
 
 fn pinned_matches(pin: &QuickLaunchEntry, win: &ToplevelSlot) -> bool {
+    if separate_vm_task(win.app_id.as_str(), win.title.as_str()) {
+        return false;
+    }
     let cmd = pin.cmd.as_str().split_whitespace().next().unwrap_or("");
     let cmd = cmd.rsplit('/').next().unwrap_or(cmd);
     let cmd = cmd.strip_suffix(".desktop").unwrap_or(cmd);
@@ -405,7 +441,6 @@ enum PanelPlugin {
     SearchIcon,
     SearchBox,
     KbIndicator,
-    Backlight,
     CpuLoad,
     Sensors,
     SysStat,
@@ -430,7 +465,6 @@ impl PanelPlugin {
             (PanelPlugin::SearchIcon, &["searchicon"]),
             (PanelPlugin::SearchBox, &["searchbox"]),
             (PanelPlugin::KbIndicator, &["kbindicator", "kb"]),
-            (PanelPlugin::Backlight, &["backlight", "brightness"]),
             (PanelPlugin::CpuLoad, &["cpuload"]),
             (PanelPlugin::Sensors, &["sensors"]),
             (PanelPlugin::SysStat, &["sysstat"]),
@@ -496,7 +530,6 @@ struct SysStatsState {
     temp_c: Option<i32>,
     mem_used_mb: u64,
     mem_total_mb: u64,
-    backlight_pct: Option<u8>,
     kb_layout: InlineStr<8>,
     prev_idle: u64,
     prev_total: u64,
@@ -526,7 +559,6 @@ impl SysStatsState {
             temp_c: None,
             mem_used_mb: 0,
             mem_total_mb: 0,
-            backlight_pct: None,
             kb_layout: InlineStr::from_str_truncate("ES"),
             prev_idle: 0,
             prev_total: 0,
@@ -554,7 +586,6 @@ impl SysStatsState {
         self.read_cpu();
         self.read_mem();
         self.read_temp();
-        self.read_backlight();
         self.read_kb_layout();
     }
 
@@ -626,27 +657,6 @@ impl SysStatsState {
             if let Ok(raw) = std::fs::read_to_string(entry.path().join("temp")) {
                 if let Ok(milli) = raw.trim().parse::<i32>() {
                     self.temp_c = Some(milli / 1000);
-                    return;
-                }
-            }
-        }
-    }
-
-    fn read_backlight(&mut self) {
-        let Ok(rd) = std::fs::read_dir("/sys/class/backlight") else {
-            return;
-        };
-        for entry in rd.flatten() {
-            let p = entry.path();
-            let cur = std::fs::read_to_string(p.join("brightness"))
-                .ok()
-                .and_then(|s| s.trim().parse::<u64>().ok());
-            let max = std::fs::read_to_string(p.join("max_brightness"))
-                .ok()
-                .and_then(|s| s.trim().parse::<u64>().ok());
-            if let (Some(c), Some(m)) = (cur, max) {
-                if let Some(pct) = (c * 100).checked_div(m) {
-                    self.backlight_pct = Some(pct.min(100) as u8);
                     return;
                 }
             }
@@ -801,7 +811,6 @@ enum PanelPopupState {
         month: u32,
     },
     DirectoryMenu,
-    Backlight,
     Keyboard {
         len: usize,
         selected: usize,
@@ -1235,6 +1244,9 @@ fn persist_quicklaunch(entries: &[QuickLaunchEntry]) {
 fn parse_plugins(raw: &str) -> ([PanelPlugin; MAX_PLUGINS], usize) {
     let mut list = [PanelPlugin::MainMenu; MAX_PLUGINS];
     let mut len = 0usize;
+    let legacy_brightness = raw
+        .split(',')
+        .any(|tok| matches!(tok.trim(), "backlight" | "brightness"));
     for tok in raw.split(',') {
         if len >= MAX_PLUGINS {
             break;
@@ -1243,6 +1255,15 @@ fn parse_plugins(raw: &str) -> ([PanelPlugin; MAX_PLUGINS], usize) {
             list[len] = p;
             len += 1;
         }
+    }
+    // Old configurations used a separate brightness applet. Keep its control
+    // accessible through quick settings without moving an existing tray.
+    if legacy_brightness && !list[..len].contains(&PanelPlugin::Tray) {
+        if len == MAX_PLUGINS {
+            len -= 1;
+        }
+        list[len] = PanelPlugin::Tray;
+        len += 1;
     }
     if len == 0 {
         list[0] = PanelPlugin::MainMenu;
@@ -1447,16 +1468,6 @@ fn select_keyboard_layout(index: usize, code: &str) -> bool {
     false
 }
 
-fn apply_backlight_pct(pct: u8) {
-    let arg = format!("{}%", pct.clamp(5, 100));
-    let _ = Command::new("brightnessctl")
-        .args(["set", &arg])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-}
-
 fn resolve_menu_icon(configured: InlineStr<128>) -> InlineStr<128> {
     if configured.as_str() != "distro" {
         return configured;
@@ -1510,6 +1521,7 @@ struct PanelLayerApp {
     popup_state: PanelPopupState,
     keyboard_rows: [KeyboardLayout; 16],
     icon_cache: IconCache,
+    task_icons: task_icons::Controller,
     quick_settings: quick_settings::QuickSettings,
     net_menu: net_menu::NetMenu,
     clock_timezones: [LocalTimezone; 8],
@@ -1553,7 +1565,6 @@ struct PanelLayerApp {
     stats_rx: Option<mpsc::Receiver<SysStatsState>>,
     last_clock: (u8, u8, u8),
     tray_dirty: bool,
-    backlight_dragging: bool,
     dir_menu_path: InlineStr<192>,
     dir_menu_entries: [DirMenuEntry; MAX_DIRMENU_ITEMS],
     dir_menu_len: usize,
@@ -1615,7 +1626,12 @@ impl PanelLayerApp {
             pending_popup: None,
             popup_state: PanelPopupState::None,
             keyboard_rows: [KeyboardLayout::default(); 16],
-            icon_cache: IconCache::new(cfg.effective_panel_icon_theme()),
+            icon_cache: if live_system {
+                IconCache::new_background(cfg.effective_panel_icon_theme())
+            } else {
+                IconCache::new(cfg.effective_panel_icon_theme())
+            },
+            task_icons: task_icons::Controller::new(live_system),
             quick_settings: quick_settings::QuickSettings::new(live_system),
             net_menu: net_menu::NetMenu::new(live_system),
             clock_timezones: std::array::from_fn(|_| LocalTimezone::load_system()),
@@ -1692,7 +1708,6 @@ impl PanelLayerApp {
             } else {
                 None
             },
-            backlight_dragging: false,
             dir_menu_path: InlineStr::from_str_truncate(
                 &std::env::var("HOME").unwrap_or_else(|_| "/".to_string()),
             ),
@@ -1881,7 +1896,7 @@ impl PanelLayerApp {
         PopupRequest {
             anchor_rect: rect,
             width: 192,
-            height: 228,
+            height: 264,
             gravity: self.bubble_gravity(),
             grab,
         }
@@ -2044,6 +2059,9 @@ impl PanelLayerApp {
             self.tray_dirty = true;
             match event {
                 TrayWatcherEvent::Upsert(item) => {
+                    if item.item_id.as_str() == "rx-audio" {
+                        self.quick_settings.refresh_audio();
+                    }
                     let mut updated = false;
                     for (_, existing) in self.tray_items.iter_mut() {
                         if existing.service == item.service {
@@ -2855,26 +2873,6 @@ impl PanelLayerApp {
                 };
                 status_slots.push((AppButton::Status(plugin, plugin_index), r));
             }
-            PanelPlugin::Backlight => {
-                if self.stats.backlight_pct.is_none() && self.stats.live_system {
-                    return;
-                }
-                let sz = 28.0;
-                let Some(r) = Self::alloc_plugin_rect(
-                    from_end,
-                    sz,
-                    start_cur,
-                    end_cur,
-                    min_bound,
-                    is_vertical,
-                    pad,
-                    item_w,
-                    item_h,
-                ) else {
-                    return;
-                };
-                status_slots.push((AppButton::Status(plugin, plugin_index), r));
-            }
             PanelPlugin::KbIndicator => {
                 let mut sz = if is_vertical { 26.0 } else { 40.0 };
                 if self.plugins[..self.plugins_len].contains(&PanelPlugin::Screenshot) {
@@ -3468,30 +3466,6 @@ impl PanelLayerApp {
                     spawn_sibling_args("rx-mount", &["--popup"]);
                 }
             }
-            AppButton::Status(PanelPlugin::Backlight, _) => {
-                let (clicked, _) = self.draw_icon_button(
-                    canvas,
-                    text,
-                    input,
-                    theme,
-                    r,
-                    "display-brightness",
-                    "Bri",
-                    false,
-                    false,
-                    None,
-                );
-                if clicked {
-                    self.popup_state = PanelPopupState::Backlight;
-                    self.pending_popup = Some(PopupCommand::Open(PopupRequest {
-                        anchor_rect: r,
-                        width: 190,
-                        height: 68,
-                        gravity,
-                        grab: true,
-                    }));
-                }
-            }
             AppButton::Status(PanelPlugin::Screenshot, _) => {
                 self.draw_screenshot_button(canvas, input, theme, r, frame_hover);
             }
@@ -3655,6 +3629,27 @@ impl PanelLayerApp {
 }
 
 impl LayerAppHandler for PanelLayerApp {
+    fn set_waker(&mut self, waker: core_ui::wayland::WakeHandle) {
+        self.quick_settings.set_waker(waker.clone());
+        self.task_icons.set_waker(waker.clone());
+        self.icon_cache.set_waker(waker);
+    }
+
+    fn poll_background(&mut self) -> bool {
+        let windows = &mut self.toplevels;
+        let changed = self.task_icons.poll(|app_id, icon| {
+            let mut changed = false;
+            for (_, window) in windows.iter_mut() {
+                if window.app_id.as_str() == app_id && window.icon_name != icon {
+                    window.icon_name = icon;
+                    changed = true;
+                }
+            }
+            changed
+        });
+        self.icon_cache.poll() | self.quick_settings.tick(false) | changed
+    }
+
     fn on_tick(&mut self) -> bool {
         reap_spawned_children();
         self.secondary_handled = false;
@@ -3673,7 +3668,6 @@ impl LayerAppHandler for PanelLayerApp {
                     self.stats.temp_c,
                     self.stats.mem_used_mb,
                     self.stats.mem_total_mb,
-                    self.stats.backlight_pct,
                     self.stats.kb_layout,
                 ) != (
                     snapshot.notification_count,
@@ -3682,7 +3676,6 @@ impl LayerAppHandler for PanelLayerApp {
                     snapshot.temp_c,
                     snapshot.mem_used_mb,
                     snapshot.mem_total_mb,
-                    snapshot.backlight_pct,
                     snapshot.kb_layout,
                 );
                 if !matches!(self.popup_state, PanelPopupState::LeftIndicatorMenu) {
@@ -3836,6 +3829,9 @@ impl LayerAppHandler for PanelLayerApp {
 
     fn on_config_reload(&mut self, cfg: &ArenaConfig) {
         self.icon_cache.set_theme(cfg.effective_panel_icon_theme());
+        self.task_icons.invalidate();
+        self.task_icons
+            .request(self.toplevels.iter().map(|(_, window)| window.app_id));
         let (plugins, plugins_len) = parse_plugins(cfg.panel_plugins.as_str());
         if self.plugins[..self.plugins_len] != plugins[..plugins_len] {
             for key in &mut self.app_order {
@@ -3991,7 +3987,7 @@ impl LayerAppHandler for PanelLayerApp {
                         TextAlign::Center,
                     );
                 }
-                if ButtonWidget::new(UiRect::new(8.0, h - 36.0, w - 16.0, 28.0), "Mostrar todos")
+                if ButtonWidget::new(UiRect::new(8.0, h - 72.0, w - 16.0, 28.0), "Mostrar todos")
                     .show(canvas, text, &filtered, theme)
                     .clicked
                 {
@@ -4001,6 +3997,24 @@ impl LayerAppHandler for PanelLayerApp {
                             id: InlineStr::new(),
                             hidden: false,
                         });
+                    }
+                    return false;
+                }
+                if ButtonWidget::new(UiRect::new(8.0, h - 36.0, w - 16.0, 28.0), "Ocultar todos")
+                    .show(canvas, text, &filtered, theme)
+                    .clicked
+                {
+                    let mut all_slots = ArenaVec::new_in(bump);
+                    for (slot, item) in self.tray_items.iter() {
+                        if !settings::tray_icon_hidden(
+                            self.panel_hidden_tray_icons.as_str(),
+                            item.item_id.as_str(),
+                        ) {
+                            all_slots.push(slot);
+                        }
+                    }
+                    for slot in all_slots.iter() {
+                        self.set_tray_hidden(*slot, true);
                     }
                     return false;
                 }
@@ -5227,32 +5241,6 @@ impl LayerAppHandler for PanelLayerApp {
                 );
                 true
             }
-            PanelPopupState::Backlight => {
-                RectWidget::bordered(full, theme.bg_panel, theme.border).draw(canvas, theme);
-                let inner = full.inset(10.0);
-                let (lbl_r, sl_r) = inner.split_top(22.0);
-                let pct = self.stats.backlight_pct.unwrap_or(80);
-                let label = CycleArena::alloc_fmt(bump, format_args!("Brillo: {pct}%"));
-                canvas.draw_text(text, label, lbl_r, theme.text_primary, theme.font_size);
-                let mut val = pct as f32;
-                let res = SliderWidget {
-                    rect: sl_r,
-                    min: 5.0,
-                    max: 100.0,
-                    step: 5.0,
-                    focused: true,
-                    disabled: false,
-                }
-                .show(canvas, input, theme, &mut val, &mut self.backlight_dragging);
-                if res.changed {
-                    let next = val.round().clamp(5.0, 100.0) as u8;
-                    self.stats.backlight_pct = Some(next);
-                    if self.stats.live_system {
-                        apply_backlight_pct(next);
-                    }
-                }
-                true
-            }
             PanelPopupState::SysStat => {
                 RectWidget::bordered(full, theme.bg_panel, theme.border).draw(canvas, theme);
                 let inner = full.inset(10.0);
@@ -5347,21 +5335,51 @@ impl LayerAppHandler for PanelLayerApp {
         match event {
             ToplevelEvent::Opened { id, app_id, title }
             | ToplevelEvent::Updated { id, app_id, title } => {
-                let icon_name = if app_id.is_empty()
-                    && (title == "KDE Wayland Compositor"
-                        || title.starts_with("KDE Wayland Compositor - "))
+                // Title/state updates must not re-read desktop files or reset an icon.
+                if let Some((_, slot)) = self
+                    .toplevels
+                    .iter_mut()
+                    .find(|(_, slot)| slot.id.as_str() == id && slot.app_id.as_str() == app_id)
                 {
-                    InlineStr::from_str_truncate("kwin")
-                } else {
-                    resolve_app_icon(app_id)
-                };
+                    slot.title = InlineStr::from_str_truncate(title);
+                    return;
+                }
+                let icon_name = self
+                    .toplevels
+                    .iter()
+                    .find(|(_, slot)| !app_id.is_empty() && slot.app_id.as_str() == app_id)
+                    .map(|(_, slot)| slot.icon_name)
+                    .unwrap_or_else(|| {
+                        InlineStr::from_str_truncate(
+                            if app_id.eq_ignore_ascii_case(BURP_BROWSER_CLASS) {
+                                "chromium"
+                            } else if app_id.is_empty() {
+                                if title == "KDE Wayland Compositor"
+                                    || title.starts_with("KDE Wayland Compositor - ")
+                                {
+                                    "kwin"
+                                } else {
+                                    "application-x-executable"
+                                }
+                            } else {
+                                app_id
+                            },
+                        )
+                    });
+                let mut updated = false;
                 for (_, slot) in self.toplevels.iter_mut() {
                     if slot.id.as_str() == id {
                         slot.app_id = InlineStr::from_str_truncate(app_id);
                         slot.title = InlineStr::from_str_truncate(title);
                         slot.icon_name = icon_name;
-                        return;
+                        updated = true;
+                        break;
                     }
+                }
+                if updated {
+                    self.task_icons
+                        .request(self.toplevels.iter().map(|(_, window)| window.app_id));
+                    return;
                 }
                 let _ = self.toplevels.insert(ToplevelSlot {
                     capture_handle: InlineStr::new(),
@@ -5375,6 +5393,8 @@ impl LayerAppHandler for PanelLayerApp {
                     minimized: false,
                     urgent: false,
                 });
+                self.task_icons
+                    .request(self.toplevels.iter().map(|(_, window)| window.app_id));
             }
             ToplevelEvent::Desktop { id, desktop } => {
                 for (_, slot) in self.toplevels.iter_mut() {
@@ -5427,6 +5447,8 @@ impl LayerAppHandler for PanelLayerApp {
                     .map(|(sid, _)| sid);
                 if let Some(sid) = found {
                     let _ = self.toplevels.remove(sid);
+                    self.task_icons
+                        .request(self.toplevels.iter().map(|(_, window)| window.app_id));
                 }
                 self.update_preview_layout();
             }
@@ -5593,7 +5615,7 @@ impl LayerAppHandler for PanelLayerApp {
                         || self
                             .toplevels
                             .iter()
-                            .any(|(_, other)| other.app_id == win.app_id && other.id < win.id))
+                            .any(|(_, other)| win.app_group().matches(other) && other.id < win.id))
                 {
                     continue;
                 }
@@ -7222,6 +7244,25 @@ pub fn run_main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_brightness_uses_quick_settings_without_duplicate_tray() {
+        for alias in ["backlight", "brightness"] {
+            let (plugins, len) =
+                super::parse_plugins(&format!("taskbar,{alias},cpuload,tray,clock"));
+            assert_eq!(
+                &plugins[..len],
+                &[
+                    super::PanelPlugin::Taskbar,
+                    super::PanelPlugin::CpuLoad,
+                    super::PanelPlugin::Tray,
+                    super::PanelPlugin::Clock
+                ]
+            );
+            let (plugins, len) = super::parse_plugins(alias);
+            assert_eq!(&plugins[..len], &[super::PanelPlugin::Tray]);
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -8519,6 +8560,87 @@ mod tests {
     }
 
     #[test]
+    fn vm_windows_keep_independent_tasks_with_grouping_and_pinned_launcher() {
+        for app_id in [
+            "VirtualBoxVM",
+            "VirtualBox Machine",
+            "VirtualBox",
+            "vmware-vmx",
+            "virt-viewer",
+            "qemu-system-x86_64",
+        ] {
+            let (_tx, rx) = mpsc::channel();
+            let mut app = PanelLayerApp::new(rx);
+            app.plugins[0] = PanelPlugin::QuickLaunch;
+            app.plugins[1] = PanelPlugin::Taskbar;
+            app.plugins_len = 2;
+            app.panel_taskbar_grouping = TaskbarGrouping::Always;
+            app.quicklaunch[0] = QuickLaunchEntry {
+                label: InlineStr::from_str_truncate("VM"),
+                cmd: InlineStr::from_str_truncate(app_id),
+                icon: InlineStr::from_str_truncate("computer"),
+            };
+            app.quicklaunch_len = 1;
+            for id in ["vm-one", "vm-two"] {
+                app.on_toplevel_event(ToplevelEvent::Opened {
+                    id,
+                    app_id,
+                    title: "Kali [Running] - Oracle VirtualBox",
+                });
+            }
+            let mut arena = CycleArena::new();
+            let mut canvas = SurfaceCanvas::new(1280, PANEL_HEIGHT).unwrap();
+            let mut text = TextEngine::new();
+            let theme = Theme::lxqt_dark();
+            arena.scope(|b| app.frame(&mut canvas, &mut text, &InputState::new(), &theme, b));
+            assert_eq!(app.task_rects_len, 2, "{app_id}");
+            let group = app.toplevels.iter().next().unwrap().1.app_group();
+            assert_eq!(
+                app.toplevels
+                    .iter()
+                    .filter(|(_, win)| group.matches(win))
+                    .count(),
+                1
+            );
+            app.on_toplevel_event(ToplevelEvent::Closed { id: "vm-one" });
+            arena.scope(|b| app.frame(&mut canvas, &mut text, &InputState::new(), &theme, b));
+            assert_eq!(app.task_rects_len, 1, "{app_id}");
+        }
+        assert!(!separate_vm_task("org.example.editor", "Editor"));
+    }
+
+    #[test]
+    fn vm_managers_keep_normal_grouping_and_pinned_matching() {
+        for (app_id, title) in [
+            ("VirtualBox", "Oracle VirtualBox Manager"),
+            ("VirtualBox Manager", "Oracle VirtualBox Manager"),
+            ("virtualbox-manager", "VirtualBox"),
+            ("org.virtualbox.VirtualBox", "VirtualBox"),
+            ("vmware", "VMware Workstation"),
+            ("virt-manager", "Virtual Machine Manager"),
+            ("org.gnome.Boxes", "Boxes"),
+        ] {
+            let (_tx, rx) = mpsc::channel();
+            let mut panel = PanelLayerApp::new(rx);
+            let pin = QuickLaunchEntry {
+                label: InlineStr::from_str_truncate("Manager"),
+                cmd: InlineStr::from_str_truncate(app_id),
+                icon: InlineStr::from_str_truncate("computer"),
+            };
+            for id in ["manager-one", "manager-two"] {
+                panel.on_toplevel_event(ToplevelEvent::Opened { id, app_id, title });
+            }
+            let group = panel.toplevels.iter().next().unwrap().1.app_group();
+            assert!(panel.toplevels.iter().all(|(_, win)| group.matches(win)));
+            assert!(panel
+                .toplevels
+                .iter()
+                .all(|(_, win)| pinned_matches(&pin, win)));
+            assert!(!separate_vm_task(app_id, title));
+        }
+    }
+
+    #[test]
     fn ubuntu_launchers_match_desktop_ids_and_snap_firefox() {
         let (_tx, rx) = mpsc::channel();
         let mut panel = PanelLayerApp::new(rx);
@@ -8565,6 +8687,57 @@ mod tests {
             assert_eq!(pinned_matches(&pins[0], win), expected);
         }
         assert_eq!(resolve_app_icon(BURP_BROWSER_CLASS).as_str(), "chromium");
+    }
+
+    #[test]
+    fn title_updates_preserve_resolved_task_icons() {
+        let (_tx, rx) = mpsc::channel();
+        let mut panel = PanelLayerApp::new(rx);
+        panel.on_toplevel_event(ToplevelEvent::Opened {
+            id: "chat-window",
+            app_id: "chatgpt",
+            title: "Initial",
+        });
+        let icon = InlineStr::from_str_truncate("/home/user/.local/share/icons/chatgpt.png");
+        for (_, window) in panel.toplevels.iter_mut() {
+            window.icon_name = icon;
+        }
+        panel.on_toplevel_event(ToplevelEvent::Updated {
+            id: "chat-window",
+            app_id: "chatgpt",
+            title: "New conversation",
+        });
+        let (_, window) = panel.toplevels.iter().next().unwrap();
+        assert_eq!(window.icon_name, icon);
+        assert_eq!(window.title.as_str(), "New conversation");
+        panel.on_toplevel_event(ToplevelEvent::Opened {
+            id: "second-chat-window",
+            app_id: "chatgpt",
+            title: "Second",
+        });
+        assert!(panel
+            .toplevels
+            .iter()
+            .all(|(_, window)| window.icon_name == icon));
+    }
+
+    #[test]
+    fn taskbar_preserves_absolute_icon_paths_longer_than_48_bytes() {
+        let icon = "/home/isg/.local/share/icons/hicolor/256x256/apps/chatgpt.png";
+        let desktop = format!("[Desktop Entry]\nIcon={icon}\n");
+        let slot = ToplevelSlot {
+            icon_name: parse_desktop_icon(&desktop, None).unwrap(),
+            capture_handle: InlineStr::new(),
+            id: InlineStr::new(),
+            app_id: InlineStr::new(),
+            title: InlineStr::new(),
+            desktop: None,
+            desktop_ids: None,
+            active: false,
+            minimized: false,
+            urgent: false,
+        };
+        assert_eq!(slot.icon_name.as_str(), icon);
     }
 
     #[test]

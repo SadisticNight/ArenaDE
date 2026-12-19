@@ -28,6 +28,7 @@ pub(crate) struct SettingsUiState {
     pub section: SettingsSection,
     pub dirty: bool,
     pub scroll_y: f32,
+    dropdown: Option<SettingsDropdown>,
 }
 
 impl SettingsUiState {
@@ -38,7 +39,295 @@ impl SettingsUiState {
             section: SettingsSection::Startup,
             dirty: false,
             scroll_y: 0.0,
+            dropdown: None,
         }
+    }
+}
+
+#[derive(Copy, Clone, Debug)]
+enum DropdownKind {
+    DefaultProfile,
+    Language,
+    Theme,
+    TabWidth,
+    Font,
+    Scheme,
+    Cursor,
+}
+
+#[derive(Clone, Debug)]
+struct SettingsDropdown {
+    kind: DropdownKind,
+    anchor: UiRect,
+    selected: usize,
+    scroll: core_ui::widgets::ListScrollState,
+    initialized: bool,
+    area: Option<UiRect>,
+}
+
+impl SettingsDropdown {
+    fn new(kind: DropdownKind, card: UiRect) -> Self {
+        Self {
+            kind,
+            anchor: UiRect::new(card.right() - 172.0, card.y + 13.0, 156.0, 32.0),
+            selected: 0,
+            scroll: core_ui::widgets::ListScrollState::default(),
+            initialized: false,
+            area: None,
+        }
+    }
+}
+
+impl SettingsUiState {
+    fn edited_profile(&self) -> &Profile {
+        match self.section {
+            SettingsSection::Profile(idx) => {
+                self.draft.profiles.get(idx).unwrap_or(&self.draft.defaults)
+            }
+            _ => &self.draft.defaults,
+        }
+    }
+
+    fn option_count(&self, kind: DropdownKind) -> usize {
+        match kind {
+            DropdownKind::DefaultProfile => self.draft.profiles.len(),
+            DropdownKind::Language => 4,
+            DropdownKind::Theme | DropdownKind::TabWidth => 3,
+            DropdownKind::Font => self.fonts.len(),
+            DropdownKind::Scheme => self.draft.schemes.len(),
+            DropdownKind::Cursor => CursorShape::ALL.len(),
+        }
+    }
+
+    fn option_label(&self, kind: DropdownKind, idx: usize, es: bool) -> &str {
+        match kind {
+            DropdownKind::DefaultProfile => self.draft.profiles[idx].name.as_str(),
+            DropdownKind::Language => ["Español", "English", "Interlingua", "Esperanto"][idx],
+            DropdownKind::Theme => {
+                if es {
+                    ["Oscuro", "Claro", "Sistema"][idx]
+                } else {
+                    ["Dark", "Light", "System"][idx]
+                }
+            }
+            DropdownKind::TabWidth => {
+                if es {
+                    ["Igual", "Longitud del título", "Compacto"][idx]
+                } else {
+                    ["Equal", "Title length", "Compact"][idx]
+                }
+            }
+            DropdownKind::Font => self.fonts[idx].as_str(),
+            DropdownKind::Scheme => self.draft.schemes[idx].name.as_str(),
+            DropdownKind::Cursor => CursorShape::ALL[idx].as_str(),
+        }
+    }
+
+    fn selected_option(&self, kind: DropdownKind) -> usize {
+        let profile = self.edited_profile();
+        match kind {
+            DropdownKind::DefaultProfile => self
+                .draft
+                .profiles
+                .iter()
+                .position(|p| p.guid == self.draft.default_profile)
+                .unwrap_or(0),
+            DropdownKind::Language => match self.draft.language {
+                Language::Es => 0,
+                Language::En => 1,
+                Language::Ia => 2,
+                Language::Eo => 3,
+            },
+            DropdownKind::Theme => match self.draft.theme {
+                AppTheme::Dark => 0,
+                AppTheme::Light => 1,
+                AppTheme::System => 2,
+            },
+            DropdownKind::TabWidth => match self.draft.tab_width_mode {
+                TabWidthMode::Equal => 0,
+                TabWidthMode::TitleLength => 1,
+                TabWidthMode::Compact => 2,
+            },
+            DropdownKind::Font => self
+                .fonts
+                .iter()
+                .position(|f| f.as_str() == profile.font_face.as_str())
+                .unwrap_or(0),
+            DropdownKind::Scheme => self
+                .draft
+                .schemes
+                .iter()
+                .position(|s| {
+                    s.name
+                        .as_str()
+                        .eq_ignore_ascii_case(profile.color_scheme.as_str())
+                })
+                .unwrap_or(0),
+            DropdownKind::Cursor => CursorShape::ALL
+                .iter()
+                .position(|c| *c == profile.cursor_shape)
+                .unwrap_or(0),
+        }
+    }
+
+    fn select_option(&mut self, kind: DropdownKind, idx: usize) {
+        if idx >= self.option_count(kind) {
+            return;
+        }
+        let unchanged = match kind {
+            DropdownKind::Font => {
+                self.fonts[idx].as_str() == self.edited_profile().font_face.as_str()
+            }
+            DropdownKind::Scheme => self.draft.schemes[idx]
+                .name
+                .as_str()
+                .eq_ignore_ascii_case(self.edited_profile().color_scheme.as_str()),
+            _ => idx == self.selected_option(kind),
+        };
+        if unchanged {
+            return;
+        }
+        match kind {
+            DropdownKind::DefaultProfile => {
+                self.draft.default_profile = self.draft.profiles[idx].guid
+            }
+            DropdownKind::Language => {
+                self.draft.language = [Language::Es, Language::En, Language::Ia, Language::Eo][idx]
+            }
+            DropdownKind::Theme => {
+                self.draft.theme = [AppTheme::Dark, AppTheme::Light, AppTheme::System][idx]
+            }
+            DropdownKind::TabWidth => {
+                self.draft.tab_width_mode = [
+                    TabWidthMode::Equal,
+                    TabWidthMode::TitleLength,
+                    TabWidthMode::Compact,
+                ][idx]
+            }
+            DropdownKind::Font | DropdownKind::Scheme | DropdownKind::Cursor => {
+                let previous_font = self.edited_profile().font_face;
+                let font = self.fonts.get(idx).copied();
+                let scheme = self.draft.schemes.get(idx).map(|s| s.name);
+                let profile = match self.section {
+                    SettingsSection::Profile(i) => &mut self.draft.profiles[i],
+                    _ => &mut self.draft.defaults,
+                };
+                match kind {
+                    DropdownKind::Font => profile.font_face = font.expect("validated font index"),
+                    DropdownKind::Scheme => {
+                        profile.color_scheme = scheme.expect("validated scheme index")
+                    }
+                    DropdownKind::Cursor => profile.cursor_shape = CursorShape::ALL[idx],
+                    _ => unreachable!(),
+                }
+                if matches!(kind, DropdownKind::Font)
+                    && !matches!(self.section, SettingsSection::Profile(_))
+                {
+                    for profile in &mut self.draft.profiles {
+                        if profile.font_face == previous_font {
+                            profile.font_face = self.draft.defaults.font_face;
+                        }
+                    }
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub(crate) fn dropdown_open(&self) -> bool {
+        self.dropdown.is_some()
+    }
+
+    pub(crate) fn dropdown_next_frame(&self) -> Option<std::time::Duration> {
+        self.dropdown
+            .as_ref()
+            .and_then(|d| d.scroll.next_frame_in())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_settings_dropdown(
+    canvas: &mut SurfaceCanvas,
+    text: &mut TextEngine,
+    palette: &WtPalette,
+    state: &mut SettingsUiState,
+    area: UiRect,
+    input: &InputState,
+    es: bool,
+    was_open: bool,
+) {
+    use core_ui::widgets::{ListItem, ListWidget};
+    let Some(mut dropdown) = state.dropdown.take() else {
+        return;
+    };
+    let count = state.option_count(dropdown.kind);
+    if count == 0
+        || input.key_escape
+        || input.focus_lost
+        || dropdown.area.is_some_and(|previous| previous != area)
+    {
+        return;
+    }
+    dropdown.area = Some(area);
+    if !dropdown.initialized {
+        dropdown.selected = state.selected_option(dropdown.kind);
+        dropdown.initialized = true;
+    }
+    let height = (count as f32 * 30.0 + 4.0).min(244.0).min(area.h);
+    let width = 260.0_f32.min(area.w);
+    let rect = UiRect::new(
+        dropdown.anchor.x.min(area.right() - width).max(area.x),
+        dropdown
+            .anchor
+            .bottom()
+            .min(area.bottom() - height)
+            .max(area.y),
+        width,
+        height,
+    );
+    if was_open
+        && input.pointer_just_released
+        && !rect.contains(input.pointer_pos.0, input.pointer_pos.1)
+    {
+        return;
+    }
+    let theme = core_ui::Theme {
+        bg_panel: palette.control_bg,
+        bg_hover: palette.control_hover,
+        border: palette.control_border,
+        accent: palette.accent,
+        text_primary: palette.text_primary,
+        text_secondary: palette.text_secondary,
+        text_on_accent: palette.text_on_accent,
+        font_size: 12.5,
+        line_height: 17.0,
+        ..core_ui::Theme::lxqt_dark()
+    };
+    // Opening release must not also select the row under the newly opened popup.
+    let mut popup_input = input.clone();
+    if !was_open {
+        popup_input.pointer_just_released = false;
+    }
+    let mut list = ListWidget::new(rect, &[]);
+    list.focused = true;
+    list.row_height = 30.0;
+    let response = list.show_scrolled_with(
+        canvas,
+        text,
+        &popup_input,
+        &theme,
+        count,
+        |idx| ListItem {
+            primary: state.option_label(dropdown.kind, idx, es),
+            secondary: None,
+        },
+        &mut dropdown.selected,
+        &mut dropdown.scroll,
+    );
+    if let Some(idx) = response.activated_index {
+        state.select_option(dropdown.kind, idx);
+    } else {
+        state.dropdown = Some(dropdown);
     }
 }
 
@@ -81,7 +370,8 @@ pub(crate) fn draw_settings_tab(
     let mut action = SettingsAction::None;
     let es = matches!(lang, Language::Es);
     let (px, py) = input.pointer_pos;
-    let clicked = !ui_blocked && input.pointer_just_released;
+    let dropdown_was_open = state.dropdown.is_some();
+    let clicked = !ui_blocked && !dropdown_was_open && input.pointer_just_released;
 
     // Background
     canvas.fill_rect(area, palette.settings_bg);
@@ -337,7 +627,11 @@ pub(crate) fn draw_settings_tab(
         TextAlign::Left,
     );
 
-    if !ui_blocked && content_r.contains(px, py) && input.scroll_delta_y.abs() > 0.0 {
+    if !ui_blocked
+        && !dropdown_was_open
+        && content_r.contains(px, py)
+        && input.scroll_delta_y.abs() > 0.0
+    {
         state.scroll_y = (state.scroll_y - input.scroll_delta_y * 28.0).clamp(0.0, 900.0);
     }
 
@@ -348,7 +642,7 @@ pub(crate) fn draw_settings_tab(
     match state.section {
         SettingsSection::Startup => {
             let def_name = state.draft.active_default_profile().name;
-            if draw_cycle_card(
+            if draw_dropdown_card(
                 canvas,
                 text,
                 palette,
@@ -369,18 +663,10 @@ pub(crate) fn draw_settings_tab(
                 clip_top,
                 clip_bot,
             ) {
-                let len = state.draft.profiles.len();
-                if len > 0 {
-                    let cur = state
-                        .draft
-                        .profiles
-                        .iter()
-                        .position(|p| p.guid == state.draft.default_profile)
-                        .unwrap_or(0);
-                    let next = (cur + 1) % len;
-                    state.draft.default_profile = state.draft.profiles[next].guid;
-                    state.dirty = true;
-                }
+                state.dropdown = Some(SettingsDropdown::new(
+                    DropdownKind::DefaultProfile,
+                    UiRect::new(bx, cy, body_w, 58.0),
+                ));
             }
             cy += 66.0;
 
@@ -517,7 +803,7 @@ pub(crate) fn draw_settings_tab(
                 Language::Ia => "Interlingua",
                 Language::Eo => "Esperanto",
             };
-            if draw_cycle_card(
+            if draw_dropdown_card(
                 canvas,
                 text,
                 palette,
@@ -534,13 +820,10 @@ pub(crate) fn draw_settings_tab(
                 clip_top,
                 clip_bot,
             ) {
-                state.draft.language = match state.draft.language {
-                    Language::Es => Language::En,
-                    Language::En => Language::Ia,
-                    Language::Ia => Language::Eo,
-                    Language::Eo => Language::Es,
-                };
-                state.dirty = true;
+                state.dropdown = Some(SettingsDropdown::new(
+                    DropdownKind::Language,
+                    UiRect::new(bx, cy, body_w, 58.0),
+                ));
             }
             cy += 66.0;
             let previous = state.draft.defaults.clone();
@@ -549,7 +832,6 @@ pub(crate) fn draw_settings_tab(
                 text,
                 palette,
                 &mut state.draft.defaults,
-                &state.fonts,
                 bx,
                 &mut cy,
                 body_w,
@@ -559,6 +841,7 @@ pub(crate) fn draw_settings_tab(
                 clicked,
                 es,
                 &mut state.dirty,
+                &mut state.dropdown,
             );
             for profile in &mut state.draft.profiles {
                 if profile.font_face == previous.font_face {
@@ -636,7 +919,7 @@ pub(crate) fn draw_settings_tab(
                     }
                 }
             };
-            if draw_cycle_card(
+            if draw_dropdown_card(
                 canvas,
                 text,
                 palette,
@@ -657,12 +940,10 @@ pub(crate) fn draw_settings_tab(
                 clip_top,
                 clip_bot,
             ) {
-                state.draft.theme = match state.draft.theme {
-                    AppTheme::Dark => AppTheme::Light,
-                    AppTheme::Light => AppTheme::System,
-                    AppTheme::System => AppTheme::Dark,
-                };
-                state.dirty = true;
+                state.dropdown = Some(SettingsDropdown::new(
+                    DropdownKind::Theme,
+                    UiRect::new(bx, cy, body_w, 58.0),
+                ));
             }
             cy += 66.0;
 
@@ -689,7 +970,7 @@ pub(crate) fn draw_settings_tab(
                     }
                 }
             };
-            if draw_cycle_card(
+            if draw_dropdown_card(
                 canvas,
                 text,
                 palette,
@@ -710,12 +991,10 @@ pub(crate) fn draw_settings_tab(
                 clip_top,
                 clip_bot,
             ) {
-                state.draft.tab_width_mode = match state.draft.tab_width_mode {
-                    TabWidthMode::Equal => TabWidthMode::TitleLength,
-                    TabWidthMode::TitleLength => TabWidthMode::Compact,
-                    TabWidthMode::Compact => TabWidthMode::Equal,
-                };
-                state.dirty = true;
+                state.dropdown = Some(SettingsDropdown::new(
+                    DropdownKind::TabWidth,
+                    UiRect::new(bx, cy, body_w, 58.0),
+                ));
             }
         }
         SettingsSection::ColorSchemes => {
@@ -863,14 +1142,11 @@ pub(crate) fn draw_settings_tab(
         }
         SettingsSection::ProfileDefaults => {
             let previous_font = state.draft.defaults.font_face;
-            let schemes = &state.draft.schemes;
             draw_profile_editor(
                 canvas,
                 text,
                 palette,
                 &mut state.draft.defaults,
-                schemes,
-                &state.fonts,
                 bx,
                 cy,
                 body_w,
@@ -880,6 +1156,7 @@ pub(crate) fn draw_settings_tab(
                 clicked,
                 es,
                 &mut state.dirty,
+                &mut state.dropdown,
             );
             if state.draft.defaults.font_face != previous_font {
                 for profile in &mut state.draft.profiles {
@@ -890,15 +1167,12 @@ pub(crate) fn draw_settings_tab(
             }
         }
         SettingsSection::Profile(idx) => {
-            let schemes = &state.draft.schemes;
             if let Some(prof) = state.draft.profiles.get_mut(idx) {
                 draw_profile_editor(
                     canvas,
                     text,
                     palette,
                     prof,
-                    schemes,
-                    &state.fonts,
                     bx,
                     cy,
                     body_w,
@@ -908,6 +1182,7 @@ pub(crate) fn draw_settings_tab(
                     clicked,
                     es,
                     &mut state.dirty,
+                    &mut state.dropdown,
                 );
             }
         }
@@ -1000,6 +1275,18 @@ pub(crate) fn draw_settings_tab(
         action = SettingsAction::Save;
     }
 
+    if !ui_blocked {
+        draw_settings_dropdown(
+            canvas,
+            text,
+            palette,
+            state,
+            area,
+            input,
+            es,
+            dropdown_was_open,
+        );
+    }
     action
 }
 
@@ -1009,7 +1296,6 @@ fn draw_font_appearance(
     text: &mut TextEngine,
     palette: &WtPalette,
     prof: &mut Profile,
-    fonts: &[InlineStr<128>],
     bx: f32,
     cy: &mut f32,
     body_w: f32,
@@ -1019,9 +1305,10 @@ fn draw_font_appearance(
     clicked: bool,
     es: bool,
     dirty: &mut bool,
+    dropdown: &mut Option<SettingsDropdown>,
 ) {
     let mut y = *cy;
-    if draw_cycle_card(
+    if draw_dropdown_card(
         canvas,
         text,
         palette,
@@ -1041,14 +1328,11 @@ fn draw_font_appearance(
         clicked,
         clip_top,
         clip_bot,
-    ) && !fonts.is_empty()
-    {
-        let next = fonts
-            .iter()
-            .position(|name| name.as_str() == prof.font_face.as_str())
-            .map_or(0, |index| (index + 1) % fonts.len());
-        prof.font_face = fonts[next];
-        *dirty = true;
+    ) {
+        *dropdown = Some(SettingsDropdown::new(
+            DropdownKind::Font,
+            UiRect::new(bx, y, body_w, 58.0),
+        ));
     }
     y += 66.0;
 
@@ -1113,8 +1397,6 @@ fn draw_profile_editor(
     text: &mut TextEngine,
     palette: &WtPalette,
     prof: &mut Profile,
-    schemes: &[super::settings::ColorScheme],
-    fonts: &[InlineStr<128>],
     bx: f32,
     mut cy: f32,
     body_w: f32,
@@ -1124,6 +1406,7 @@ fn draw_profile_editor(
     clicked: bool,
     es: bool,
     dirty: &mut bool,
+    dropdown: &mut Option<SettingsDropdown>,
 ) {
     // Commandline info card
     let info_r = UiRect::new(bx, cy, body_w, 58.0);
@@ -1156,7 +1439,7 @@ fn draw_profile_editor(
     }
     cy += 66.0;
 
-    if draw_cycle_card(
+    if draw_dropdown_card(
         canvas,
         text,
         palette,
@@ -1176,22 +1459,15 @@ fn draw_profile_editor(
         clicked,
         clip_top,
         clip_bot,
-    ) && !schemes.is_empty()
-    {
-        let cur = schemes
-            .iter()
-            .position(|s| {
-                s.name
-                    .as_str()
-                    .eq_ignore_ascii_case(prof.color_scheme.as_str())
-            })
-            .unwrap_or(0);
-        prof.color_scheme = schemes[(cur + 1) % schemes.len()].name;
-        *dirty = true;
+    ) {
+        *dropdown = Some(SettingsDropdown::new(
+            DropdownKind::Scheme,
+            UiRect::new(bx, cy, body_w, 58.0),
+        ));
     }
     cy += 66.0;
 
-    if draw_cycle_card(
+    if draw_dropdown_card(
         canvas,
         text,
         palette,
@@ -1211,14 +1487,11 @@ fn draw_profile_editor(
         clicked,
         clip_top,
         clip_bot,
-    ) && !fonts.is_empty()
-    {
-        let next = fonts
-            .iter()
-            .position(|name| name.as_str() == prof.font_face.as_str())
-            .map_or(0, |index| (index + 1) % fonts.len());
-        prof.font_face = fonts[next];
-        *dirty = true;
+    ) {
+        *dropdown = Some(SettingsDropdown::new(
+            DropdownKind::Font,
+            UiRect::new(bx, cy, body_w, 58.0),
+        ));
     }
     cy += 66.0;
 
@@ -1245,7 +1518,7 @@ fn draw_profile_editor(
     }
     cy += 66.0;
 
-    if draw_cycle_card(
+    if draw_dropdown_card(
         canvas,
         text,
         palette,
@@ -1266,12 +1539,10 @@ fn draw_profile_editor(
         clip_top,
         clip_bot,
     ) {
-        let cur = CursorShape::ALL
-            .iter()
-            .position(|&c| c == prof.cursor_shape)
-            .unwrap_or(0);
-        prof.cursor_shape = CursorShape::ALL[(cur + 1) % CursorShape::ALL.len()];
-        *dirty = true;
+        *dropdown = Some(SettingsDropdown::new(
+            DropdownKind::Cursor,
+            UiRect::new(bx, cy, body_w, 58.0),
+        ));
     }
     cy += 66.0;
 
@@ -1417,7 +1688,7 @@ fn draw_toggle_card(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_cycle_card(
+fn draw_dropdown_card(
     canvas: &mut SurfaceCanvas,
     text: &mut TextEngine,
     palette: &WtPalette,
@@ -1484,7 +1755,7 @@ fn draw_cycle_card(
         UiRect::new(btn_r.right() - 24.0, btn_r.y + 8.0, 16.0, 16.0),
         palette.text_secondary,
     );
-    clicked && hov
+    clicked && hov && input.pointer_pos.1 >= clip_top && input.pointer_pos.1 <= clip_bot
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1659,6 +1930,111 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dropdown_keyboard_confirmation_and_cancellation_do_not_click_through() {
+        let mut text = TextEngine::new();
+        let mut state = SettingsUiState::from_settings(&WtSettings::default(), &text);
+        let mut canvas = SurfaceCanvas::new(1100, 800).unwrap();
+        let palette = WtPalette::new(true);
+        let area = UiRect::new(0.0, 0.0, 1100.0, 800.0);
+        let card = UiRect::new(268.0, 62.0, 768.0, 58.0);
+        state.dropdown = Some(SettingsDropdown::new(DropdownKind::Language, card));
+        draw_settings_dropdown(
+            &mut canvas,
+            &mut text,
+            &palette,
+            &mut state,
+            area,
+            &InputState::new(),
+            true,
+            false,
+        );
+        let original = state.draft.language;
+        let down = InputState {
+            key_down: true,
+            ..InputState::new()
+        };
+        draw_settings_dropdown(
+            &mut canvas,
+            &mut text,
+            &palette,
+            &mut state,
+            area,
+            &down,
+            true,
+            true,
+        );
+        assert_eq!(state.draft.language, original);
+        assert!(!state.dirty);
+        let escape = InputState {
+            key_escape: true,
+            ..InputState::new()
+        };
+        draw_settings_dropdown(
+            &mut canvas,
+            &mut text,
+            &palette,
+            &mut state,
+            area,
+            &escape,
+            true,
+            true,
+        );
+        assert!(!state.dropdown_open());
+        assert_eq!(state.draft.language, original);
+
+        state.dropdown = Some(SettingsDropdown::new(DropdownKind::Language, card));
+        let target = if original == Language::Es { 1 } else { 0 };
+        state.dropdown.as_mut().unwrap().selected = target;
+        state.dropdown.as_mut().unwrap().initialized = true;
+        let enter = InputState {
+            key_enter: true,
+            ..InputState::new()
+        };
+        draw_settings_dropdown(
+            &mut canvas,
+            &mut text,
+            &palette,
+            &mut state,
+            area,
+            &enter,
+            true,
+            true,
+        );
+        assert!(!state.dropdown_open());
+        assert!(state.dirty);
+        assert_eq!(
+            state.draft.language,
+            if target == 1 {
+                Language::En
+            } else {
+                Language::Es
+            }
+        );
+
+        state.dirty = false;
+        state.dropdown = Some(SettingsDropdown::new(DropdownKind::Theme, card));
+        let outside = InputState {
+            pointer_pos: (10.0, 10.0),
+            pointer_just_released: true,
+            ..InputState::new()
+        };
+        let section = state.section;
+        draw_settings_tab(
+            &mut canvas,
+            &mut text,
+            &palette,
+            &mut state,
+            area,
+            &outside,
+            Language::Es,
+            false,
+        );
+        assert!(!state.dropdown_open());
+        assert_eq!(state.section, section);
+        assert!(!state.dirty);
+    }
+
+    #[test]
     fn font_selector_updates_inherited_profiles_and_roundtrips() {
         let mut text = TextEngine::new();
         let settings = WtSettings::default();
@@ -1683,6 +2059,24 @@ mod tests {
             Language::Es,
             false,
         );
+        assert!(state.dropdown_open());
+        assert!(!state.dirty);
+        let popup_input = InputState {
+            pointer_pos: (900.0, 250.0),
+            pointer_just_released: true,
+            ..InputState::new()
+        };
+        draw_settings_tab(
+            &mut canvas,
+            &mut text,
+            &palette,
+            &mut state,
+            UiRect::new(0.0, 0.0, 1100.0, 800.0),
+            &popup_input,
+            Language::Es,
+            false,
+        );
+        assert!(!state.dropdown_open());
         assert!(state.dirty);
         assert_eq!(state.draft.defaults.font_face.as_str(), "DejaVu Sans Mono");
         assert_eq!(state.draft.profiles[0].font_face.as_str(), "Custom Mono");

@@ -5,7 +5,9 @@
 
 mod backends;
 mod context_menu;
+mod shortcut_runtime;
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -17,16 +19,16 @@ use core_ui::{
     SliderWidget, SurfaceCanvas, TabBarWidget, TextAlign, TextEngine, TextInputWidget, Theme,
     TooltipWidget, UiRect, XdgAppHandler, XdgWindowConfig,
 };
+use shortcut_runtime::{ApplySnapshot, ApplyWorker, ShortcutEdit, ShortcutRows};
 use zbus::blocking::{Connection, Proxy};
 
 use backends::{
-    apply_input_to_compositors, default_shortcuts, delete_xdg_autostart_item, load_backlights,
-    load_cursor_themes, load_font_families, load_gtk_themes, load_icon_themes,
-    load_installed_desktop_apps_info, load_mime_associations, load_shortcuts, load_system_locales,
-    load_touchpad_devices, load_user_dirs, load_xdg_autostart, load_xkb_layouts,
-    read_connected_outputs, save_locale_conf_full, save_mime_associations, save_session_env_d,
-    save_shortcuts, save_user_dirs, save_xdg_autostart_item, set_backlight_device_pct,
-    DesktopAppInfo, MimeAssocItem, ShortcutItem, UserDirsConfig, XdgAutostartItem,
+    default_shortcuts, delete_xdg_autostart_item, load_backlights, load_cursor_themes,
+    load_font_families, load_gtk_themes, load_icon_themes, load_installed_desktop_apps_info,
+    load_mime_associations, load_shortcuts, load_system_locales, load_touchpad_devices,
+    load_user_dirs, load_xdg_autostart, load_xkb_layouts, read_connected_outputs,
+    save_xdg_autostart_item, set_backlight_device_pct, DesktopAppInfo, MimeAssocItem, ShortcutItem,
+    UserDirsConfig, XdgAutostartItem,
 };
 
 const WIN_W: u32 = 1040;
@@ -282,14 +284,13 @@ const SESSION_MODULES_LIST: [&str; 9] = [
     "rx-net",
 ];
 const ASSOC_TABS: [&str; 2] = ["Por tipo MIME", "Apps por defecto"];
-const KNOWN_PLUGINS: [&str; 12] = [
+const KNOWN_PLUGINS: [&str; 11] = [
     "mainmenu",
     "quicklaunch",
     "desktopswitch",
     "taskbar",
     "directorymenu",
     "kbindicator",
-    "backlight",
     "cpuload",
     "tray",
     "clock",
@@ -377,16 +378,19 @@ fn valid_menu_icon_spec(spec: &str) -> bool {
     }
 }
 
-fn spawn_sibling(bin: &str, args: &[&str]) {
+fn sibling_command(bin: &str) -> Command {
     let resolved = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join(bin)))
         .filter(|path| path.is_file());
-    let mut cmd = match resolved {
+    match resolved {
         Some(path) => Command::new(path),
         None => Command::new(bin),
-    };
-    let _ = cmd
+    }
+}
+
+fn spawn_sibling(bin: &str, args: &[&str]) {
+    let _ = sibling_command(bin)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -625,6 +629,15 @@ struct SettingsApp {
     outputs_summary: InlineStr<128>,
     // Shortcuts
     shortcuts: Vec<ShortcutItem>,
+    shortcut_rows: ShortcutRows,
+    shortcut_generation: u64,
+    applying_shortcut_generation: u64,
+    pending_shortcut_edit: Option<ShortcutEdit>,
+    apply_requested: bool,
+    apply_busy: bool,
+    close_after_apply: bool,
+    apply_worker: Option<ApplyWorker>,
+    waker: Option<core_ui::WakeHandle>,
     shortcut_selected: usize,
     shortcut_scroll: ListScrollState,
     sc_combo_input: InlineStr<40>,
@@ -1048,6 +1061,15 @@ impl SettingsApp {
             has_backlight,
             outputs_summary,
             shortcuts,
+            shortcut_rows: ShortcutRows::default(),
+            shortcut_generation: 0,
+            applying_shortcut_generation: 0,
+            pending_shortcut_edit: None,
+            apply_requested: false,
+            apply_busy: false,
+            close_after_apply: false,
+            apply_worker: None,
+            waker: None,
             shortcut_selected: 0,
             shortcut_scroll: ListScrollState::default(),
             sc_combo_input: InlineStr::new(),
@@ -1170,7 +1192,7 @@ impl SettingsApp {
             self.sc_combo_input = s.combo;
             self.sc_comment_input = s.comment;
             self.sc_cmd_input = s.command;
-            self.sc_is_dbus = s.is_dbus_path || s.command.as_str().starts_with('/');
+            self.sc_is_dbus = s.is_dbus_path;
             self.sc_enabled = s.enabled;
         }
     }
@@ -1184,7 +1206,7 @@ impl SettingsApp {
             if Some(i) == ignore_idx {
                 return None;
             }
-            if s.combo.as_str().eq_ignore_ascii_case(needle) {
+            if core_ui::commands::shortcut_combos_equal(s.combo.as_str(), needle) {
                 Some(i)
             } else {
                 None
@@ -1212,21 +1234,14 @@ impl SettingsApp {
         self.cfg.suspend_timeout_mins = next_mins.min(240);
     }
 
-    fn apply_config_live(&mut self) {
+    fn prepare_apply_snapshot(&mut self) -> Option<ApplySnapshot> {
         if self.view == ViewMode::Category(SettingsCategory::Appearance)
             && self.appearance_tab == 8
             && self.focus_field == 1
             && !self.commit_lock_color()
         {
-            return;
+            return None;
         }
-        if !valid_menu_icon_spec(self.panel_menu_icon_input.as_str()) {
-            self.status = InlineStr::from_str_truncate(
-                "Logo inválido: usa un icono del tema o un archivo PNG/SVG existente",
-            );
-            return;
-        }
-
         if !self.terminal_input.as_str().trim().is_empty() {
             self.cfg.terminal_cmd =
                 InlineStr::from_str_truncate(self.terminal_input.as_str().trim());
@@ -1260,33 +1275,18 @@ impl SettingsApp {
         }
         self.cfg.kb_variant = InlineStr::from_str_truncate(self.kb_variant_input.as_str().trim());
 
-        match self.cfg.save() {
-            Ok(_) => {
-                if self.live_system {
-                    let _ = core_ui::sync::sync_desktop_appearance(&self.cfg);
-                    apply_input_to_compositors(&self.cfg);
-                    save_locale_conf_full(&self.cfg);
-                    save_session_env_d(self.cfg.session_env.as_str());
-                    let _ = save_user_dirs(&self.user_dirs);
-                    let _ = save_mime_associations(&self.mime_rows);
-                    let _ = save_shortcuts(&self.shortcuts);
-                    spawn_sibling("rx-globalkeys", &["--apply"]);
-                    let hup = notify_daemons_sighup();
-                    let dbus = notify_daemons_dbus();
-                    self.status = if dbus {
-                        InlineStr::from_str_truncate("Aplicado en vivo (config + D-Bus + Wayland)")
-                    } else if hup > 0 {
-                        InlineStr::from_str_truncate("Aplicado en vivo (config + SIGHUP + Wayland)")
-                    } else {
-                        InlineStr::from_str_truncate("Guardado en config.toml y Wayland")
-                    };
-                } else {
-                    self.status = InlineStr::from_str_truncate("Guardado en config.toml");
-                }
-            }
-            Err(_) => {
-                self.status = InlineStr::from_str_truncate("Error al guardar config.toml");
-            }
+        Some(ApplySnapshot {
+            cfg: self.cfg.clone(),
+            live_system: self.live_system,
+            user_dirs: self.user_dirs,
+            mime_rows: self.mime_rows.clone(),
+            shortcuts: self.shortcuts.clone(),
+        })
+    }
+
+    fn apply_config_live(&mut self) {
+        if let Some(snapshot) = self.prepare_apply_snapshot() {
+            self.status = snapshot.run().unwrap_or_else(|status| status);
         }
     }
 
@@ -4528,40 +4528,28 @@ impl SettingsApp {
         area: UiRect,
     ) {
         let (list_r, rest) = area.split_top(150.0);
-        let mut items = ArenaVec::<ListItem<'_>>::new_in(bump);
-        for s in &self.shortcuts {
-            let mark = if s.enabled { "✓" } else { "✗" };
-            let kind = if s.is_dbus_path || s.command.as_str().starts_with('/') {
-                "D-Bus"
-            } else {
-                "Cmd"
-            };
-            let line = CycleArena::alloc_fmt(
-                bump,
-                format_args!(
-                    "[{}] {} → [{}] {} ({})",
-                    mark,
-                    s.combo.as_str(),
-                    kind,
-                    s.command.as_str(),
-                    s.comment.as_str()
-                ),
-            );
-            items.push(ListItem {
-                primary: line,
-                secondary: None,
-            });
-        }
-        let list_res = ListWidget::new(list_r, items.as_slice()).show_scrolled(
+        let shortcuts = &self.shortcuts;
+        let rows = &mut self.shortcut_rows;
+        let mut list = ListWidget::new(list_r, &[]);
+        list.focused = !self.capturing_shortcut && self.focus_field == 3;
+        let list_res = list.show_scrolled_with(
             canvas,
             text,
             input,
             theme,
+            shortcuts.len(),
+            |index| ListItem {
+                primary: rows.label(index, shortcuts[index], bump),
+                secondary: None,
+            },
             &mut self.shortcut_selected,
             &mut self.shortcut_scroll,
         );
         if list_res.selection_changed {
             self.sync_shortcut_inputs();
+        }
+        if list_res.activated_index.is_some() {
+            self.focus_field = 3;
         }
 
         let (_, rest) = rest.split_top(8.0);
@@ -4609,6 +4597,7 @@ impl SettingsApp {
         .clicked
         {
             self.capturing_shortcut = !self.capturing_shortcut;
+            self.focus_field = 0;
             self.status = InlineStr::from_str_truncate(if self.capturing_shortcut {
                 "Presiona la combinación de teclas (Esc para cancelar)"
             } else {
@@ -4757,20 +4746,26 @@ impl SettingsApp {
                 .find_shortcut_conflict(self.sc_combo_input.as_str(), Some(self.shortcut_selected))
             {
                 let other = self.shortcuts[conf].comment;
-                self.status = InlineStr::from_str_truncate(&format!(
+                self.status.clear();
+                let _ = write!(
+                    self.status,
                     "Conflicto: '{}' ya asignado a {}",
                     self.sc_combo_input.as_str(),
                     other.as_str()
-                ));
+                );
             } else {
-                let is_dbus = self.sc_is_dbus || self.sc_cmd_input.as_str().starts_with('/');
-                self.shortcuts[self.shortcut_selected] = ShortcutItem {
+                let is_dbus = self.sc_is_dbus;
+                let updated = ShortcutItem {
                     combo: self.sc_combo_input,
                     comment: self.sc_comment_input,
                     command: self.sc_cmd_input,
                     is_dbus_path: is_dbus,
                     enabled: self.sc_enabled,
                 };
+                if self.shortcuts[self.shortcut_selected] != updated {
+                    self.shortcut_generation = self.shortcut_generation.wrapping_add(1);
+                    self.shortcuts[self.shortcut_selected] = updated;
+                }
                 self.status = InlineStr::from_str_truncate(
                     "Atajo actualizado (pulsa Aplicar para sincronizar)",
                 );
@@ -4784,21 +4779,22 @@ impl SettingsApp {
         {
             if let Some(conf) = self.find_shortcut_conflict(self.sc_combo_input.as_str(), None) {
                 let other = self.shortcuts[conf].comment;
-                self.status = InlineStr::from_str_truncate(&format!(
+                self.status.clear();
+                let _ = write!(
+                    self.status,
                     "Conflicto: '{}' ya asignado a {}",
                     self.sc_combo_input.as_str(),
                     other.as_str()
-                ));
+                );
             } else {
-                let is_dbus = self.sc_is_dbus || self.sc_cmd_input.as_str().starts_with('/');
-                self.shortcuts.push(ShortcutItem {
+                let is_dbus = self.sc_is_dbus;
+                self.pending_shortcut_edit = Some(ShortcutEdit::add(ShortcutItem {
                     combo: self.sc_combo_input,
                     comment: self.sc_comment_input,
                     command: self.sc_cmd_input,
                     is_dbus_path: is_dbus,
                     enabled: self.sc_enabled,
-                });
-                self.shortcut_selected = self.shortcuts.len() - 1;
+                }));
                 self.status =
                     InlineStr::from_str_truncate("Atajo añadido (pulsa Aplicar para sincronizar)");
             }
@@ -4808,6 +4804,7 @@ impl SettingsApp {
             .clicked
             && self.shortcut_selected < self.shortcuts.len()
         {
+            self.shortcut_generation = self.shortcut_generation.wrapping_add(1);
             self.shortcuts.remove(self.shortcut_selected);
             if self.shortcut_selected >= self.shortcuts.len() && !self.shortcuts.is_empty() {
                 self.shortcut_selected = self.shortcuts.len() - 1;
@@ -4818,13 +4815,7 @@ impl SettingsApp {
             .show(canvas, text, input, theme)
             .clicked
         {
-            self.shortcuts = default_shortcuts();
-            self.shortcut_selected = 0;
-            self.shortcut_scroll.reset();
-            self.sync_shortcut_inputs();
-            self.status = InlineStr::from_str_truncate(
-                "Atajos por defecto restaurados (pulsa Aplicar para guardar)",
-            );
+            self.pending_shortcut_edit = Some(ShortcutEdit::restore());
         }
     }
 
@@ -6755,7 +6746,104 @@ impl SettingsApp {
 }
 
 impl XdgAppHandler for SettingsApp {
+    fn set_waker(&mut self, waker: core_ui::WakeHandle) {
+        self.waker = Some(waker);
+    }
+
+    fn close_requested(&mut self) -> bool {
+        self.capturing_shortcut = false;
+        if self.apply_busy {
+            self.close_after_apply = true;
+            self.status = InlineStr::from_str_truncate("Terminando de guardar antes de cerrar…");
+            false
+        } else {
+            self.apply_requested = false;
+            true
+        }
+    }
+
+    fn poll_background(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(edit) = self.pending_shortcut_edit.take() {
+            self.shortcut_generation = self.shortcut_generation.wrapping_add(1);
+            match edit.item {
+                Some(item) => {
+                    self.shortcuts.push(item);
+                    self.shortcut_selected = self.shortcuts.len() - 1;
+                    self.shortcut_scroll.reset();
+                }
+                None => {
+                    self.shortcuts = default_shortcuts();
+                    self.shortcut_selected = 0;
+                    self.shortcut_scroll.reset();
+                    self.status = InlineStr::from_str_truncate(
+                        "Atajos restaurados (pulsa Aplicar para guardar)",
+                    );
+                }
+            }
+            self.sync_shortcut_inputs();
+            changed = true;
+        }
+        if let Some(result) = self
+            .apply_worker
+            .as_ref()
+            .filter(|_| self.apply_busy)
+            .and_then(ApplyWorker::try_result)
+        {
+            if result.is_err() {
+                self.close_after_apply = false;
+            }
+            self.status = result.unwrap_or_else(|status| status);
+            if self.shortcut_generation != self.applying_shortcut_generation {
+                self.close_after_apply = false;
+                let _ = write!(self.status, "; hay cambios sin guardar");
+            }
+            self.apply_busy = false;
+            changed = true;
+        }
+        if self.apply_requested && !self.apply_busy {
+            self.apply_requested = false;
+            if let Some(snapshot) = self.prepare_apply_snapshot() {
+                self.applying_shortcut_generation = self.shortcut_generation;
+                if self.apply_worker.is_none() {
+                    self.apply_worker = ApplyWorker::start(self.waker.clone()).ok();
+                }
+                self.apply_busy = self
+                    .apply_worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.submit(snapshot));
+                if !self.apply_busy {
+                    self.status = InlineStr::from_str_truncate("No se pudo iniciar el guardado");
+                }
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    fn capturing_global_shortcut(&self) -> bool {
+        self.capturing_shortcut
+    }
+
+    fn on_focus_change(&mut self, focused: bool) -> bool {
+        let was_capturing = self.capturing_shortcut;
+        if !focused {
+            self.capturing_shortcut = false;
+        }
+        was_capturing && !focused
+    }
+
     fn on_config_reload(&mut self, cfg: &ArenaConfig) {
+        if self.apply_busy
+            || (self.cfg.theme == cfg.theme
+                && self.cfg.window_material == cfg.window_material
+                && self.cfg.gtk_theme == cfg.gtk_theme
+                && self.cfg.icon_theme == cfg.icon_theme
+                && self.material_wallpaper == cfg.wallpaper_png
+                && self.material_gradient == (cfg.wallpaper_top, cfg.wallpaper_bottom))
+        {
+            return;
+        }
         self.cfg.theme = cfg.theme;
         self.cfg.window_material = cfg.window_material;
         self.cfg.gtk_theme = cfg.gtk_theme;
@@ -6785,7 +6873,11 @@ impl XdgAppHandler for SettingsApp {
     }
 
     fn next_timer_timeout(&self) -> Option<std::time::Duration> {
-        if self.repaint_pending || (self.material_dirty && !self.material_radius_drag) {
+        if self.apply_requested
+            || self.pending_shortcut_edit.is_some()
+            || self.repaint_pending
+            || (self.material_dirty && !self.material_radius_drag)
+        {
             return Some(std::time::Duration::ZERO);
         }
         [
@@ -6845,6 +6937,9 @@ impl XdgAppHandler for SettingsApp {
         _theme: &Theme,
         bump: &Bump,
     ) -> bool {
+        if self.close_after_apply && !self.apply_busy {
+            return false;
+        }
         let previous_page = (
             self.view,
             self.appearance_tab,
@@ -6866,11 +6961,13 @@ impl XdgAppHandler for SettingsApp {
                         None
                     },
                 ) {
-                    self.status = InlineStr::from_str_truncate(&format!(
+                    self.status.clear();
+                    let _ = write!(
+                        self.status,
                         "Conflicto: '{}' ya usado por '{}'",
                         self.sc_combo_input.as_str(),
                         self.shortcuts[conf].comment.as_str()
-                    ));
+                    );
                 } else {
                     self.status = InlineStr::from_str_truncate("Atajo capturado");
                 }
@@ -6882,7 +6979,7 @@ impl XdgAppHandler for SettingsApp {
                     self.search_focused = false;
                 } else if self.open_dropdown != ActiveDropdown::None {
                     self.open_dropdown = ActiveDropdown::None;
-                } else {
+                } else if self.close_requested() {
                     return false;
                 }
             }
@@ -7191,15 +7288,16 @@ impl XdgAppHandler for SettingsApp {
             label: "Aplicar",
             variant: ButtonVariant::Accent,
             focused: false,
-            disabled: false,
+            disabled: self.apply_requested || self.apply_busy || self.close_after_apply,
         })
         .show(canvas, text, bg_input, &live_theme);
         if apply_res.clicked {
-            self.apply_config_live();
+            self.apply_requested = true;
+            self.status = InlineStr::from_str_truncate("Aplicando cambios…");
         }
         let close_res =
             ButtonWidget::new(close_r, "Cerrar").show(canvas, text, bg_input, &live_theme);
-        if close_res.clicked {
+        if close_res.clicked && self.close_requested() {
             return false;
         }
 
@@ -7362,6 +7460,77 @@ pub fn run_main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_idle_has_no_timer_or_background_redraw_and_close_is_nonblocking() {
+        let mut app = SettingsApp::new(
+            ArenaConfig::default(),
+            ViewMode::Category(SettingsCategory::Shortcuts),
+            false,
+        );
+        app.repaint_pending = false;
+        app.material_dirty = false;
+        assert!(app.next_timer_timeout().is_none());
+        assert!(!app.poll_background());
+        app.apply_busy = true;
+        assert!(!app.close_requested());
+        assert!(app.close_after_apply);
+        assert!(app.next_timer_timeout().is_none());
+        app.apply_busy = false;
+        assert!(app.close_requested());
+    }
+
+    #[test]
+    fn shortcut_add_and_restore_are_prepared_outside_frame() {
+        let mut app = SettingsApp::new(
+            ArenaConfig::default(),
+            ViewMode::Category(SettingsCategory::Shortcuts),
+            false,
+        );
+        let before = app.shortcuts.len();
+        app.pending_shortcut_edit = Some(ShortcutEdit::add(ShortcutItem::default()));
+        assert_eq!(app.shortcuts.len(), before);
+        assert!(app.poll_background());
+        assert_eq!(app.shortcuts.len(), before + 1);
+        assert_eq!(app.shortcut_selected, before);
+        app.pending_shortcut_edit = Some(ShortcutEdit::restore());
+        assert!(app.poll_background());
+        assert_eq!(app.shortcuts, default_shortcuts());
+        assert!(!app.poll_background());
+    }
+
+    #[test]
+    fn large_shortcut_list_keeps_frame_arena_stable_after_warmup() {
+        let mut app = SettingsApp::new(
+            ArenaConfig::default(),
+            ViewMode::Category(SettingsCategory::Shortcuts),
+            false,
+        );
+        let item = ShortcutItem {
+            combo: InlineStr::from_str_truncate("Super+F9"),
+            command: InlineStr::from_str_truncate("custom-action"),
+            ..ShortcutItem::default()
+        };
+        app.shortcuts.resize(20_000, item);
+        let mut arena = CycleArena::new();
+        let mut canvas = SurfaceCanvas::new(760, 460).unwrap();
+        let mut text = TextEngine::new();
+        let theme = Theme::lxqt_dark();
+        let input = InputState::new();
+        let area = UiRect::new(0.0, 0.0, 760.0, 460.0);
+        for _ in 0..6 {
+            arena.scope(|bump| {
+                app.draw_shortcuts_body(&mut canvas, &mut text, &input, &theme, bump, area)
+            });
+        }
+        let baseline = arena.allocated_bytes();
+        for _ in 0..100 {
+            arena.scope(|bump| {
+                app.draw_shortcuts_body(&mut canvas, &mut text, &input, &theme, bump, area)
+            });
+            assert_eq!(arena.allocated_bytes(), baseline);
+        }
+    }
 
     #[test]
     fn context_menu_is_a_native_appearance_page_and_responds_to_input() {
@@ -7715,6 +7884,13 @@ mod tests {
         );
         app.shortcuts = default_shortcuts();
         assert!(!app.shortcuts.is_empty());
+        for key in ["XF86AudioRaiseVolume", "XF86MonBrightnessDown"] {
+            assert!(app.shortcuts.iter().any(|item| item.combo.as_str() == key));
+        }
+        app.capturing_shortcut = true;
+        assert!(app.capturing_global_shortcut());
+        assert!(app.on_focus_change(false));
+        assert!(!app.capturing_global_shortcut());
         assert!(app.find_shortcut_conflict("control+alt+t", None).is_some());
         assert!(app
             .find_shortcut_conflict("Control+Alt+T", Some(0))

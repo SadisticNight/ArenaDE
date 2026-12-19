@@ -585,7 +585,7 @@ fn draw_scrolling_list<'a>(
     row_height: f32,
     focused: bool,
     count: usize,
-    item: impl Fn(usize) -> ListItem<'a>,
+    mut item: impl FnMut(usize) -> ListItem<'a>,
     selected: &mut usize,
     scroll: &mut ListScrollState,
 ) -> ListResponse {
@@ -767,6 +767,34 @@ impl<'a> ListWidget<'a> {
                 primary: self.items[idx].primary,
                 secondary: self.items[idx].secondary,
             },
+            selected_index,
+            scroll,
+        )
+    }
+
+    /// Builds row data lazily for the visible viewport, preserving normal list navigation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_scrolled_with<'row>(
+        &self,
+        canvas: &mut SurfaceCanvas,
+        text: &mut TextEngine,
+        input: &InputState,
+        theme: &Theme,
+        count: usize,
+        item: impl FnMut(usize) -> ListItem<'row>,
+        selected_index: &mut usize,
+        scroll: &mut ListScrollState,
+    ) -> ListResponse {
+        draw_scrolling_list(
+            canvas,
+            text,
+            input,
+            theme,
+            self.rect,
+            self.row_height,
+            self.focused,
+            count,
+            item,
             selected_index,
             scroll,
         )
@@ -2419,6 +2447,39 @@ impl<'a> AutoRegistry<'a> {
 #[cfg(test)]
 mod pixel_scroll_tests {
     use super::*;
+
+    #[test]
+    fn lazy_list_prepares_only_visible_rows_at_every_scroll_position() {
+        let rect = UiRect::new(0.0, 0.0, 300.0, 150.0);
+        let mut canvas = SurfaceCanvas::new(320, 180).unwrap();
+        let mut text = TextEngine::new();
+        let theme = Theme::lxqt_dark();
+        for position in [0, 10_000, 19_999] {
+            let mut selected = position;
+            let mut scroll = ListScrollState::default();
+            let mut prepared = 0;
+            ListWidget::new(rect, &[]).show_scrolled_with(
+                &mut canvas,
+                &mut text,
+                &InputState::new(),
+                &theme,
+                20_000,
+                |index| {
+                    assert!(index < 20_000);
+                    prepared += 1;
+                    ListItem {
+                        primary: "Atajo",
+                        secondary: None,
+                    }
+                },
+                &mut selected,
+                &mut scroll,
+            );
+            assert!((1..=7).contains(&prepared));
+            assert_eq!(selected, position);
+            assert!(scroll.next_frame_in().is_none());
+        }
+    }
 
     #[test]
     fn overflow_only_and_fractional_touchpad_motion() {

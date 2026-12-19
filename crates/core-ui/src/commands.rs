@@ -157,47 +157,71 @@ pub fn resolve_command_exec(id_or_cmd: &str) -> Option<&'static str> {
     find_command(id).map(|c| c.exec)
 }
 
+fn shortcut_parts(combo: &str) -> (u8, Option<&str>) {
+    let mut modifiers = 0;
+    let mut key = None;
+    for part in combo
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        if ["ctrl", "control"]
+            .iter()
+            .any(|name| part.eq_ignore_ascii_case(name))
+        {
+            modifiers |= 1;
+        } else if ["alt", "opt", "option"]
+            .iter()
+            .any(|name| part.eq_ignore_ascii_case(name))
+        {
+            modifiers |= 2;
+        } else if part.eq_ignore_ascii_case("shift") {
+            modifiers |= 4;
+        } else if ["super", "meta", "win", "cmd", "command"]
+            .iter()
+            .any(|name| part.eq_ignore_ascii_case(name))
+        {
+            modifiers |= 8;
+        } else {
+            key = Some(part);
+        }
+    }
+    (modifiers, key)
+}
+
+/// Compares shortcut aliases, modifier order and key case without heap allocation.
+#[must_use]
+pub fn shortcut_combos_equal(left: &str, right: &str) -> bool {
+    let (left_modifiers, left_key) = shortcut_parts(left);
+    let (right_modifiers, right_key) = shortcut_parts(right);
+    left_modifiers == right_modifiers
+        && match (left_key, right_key) {
+            (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
 /// Normalizes a shortcut combo (e.g. `"Control+Shift+t"` -> `"ctrl+shift+t"`).
 #[must_use]
 pub fn normalize_shortcut_combo(combo: &str) -> String {
-    let mut ctrl = false;
-    let mut alt = false;
-    let mut shift = false;
-    let mut super_key = false;
-    let mut key: Option<String> = None;
-
-    for raw in combo.split('+') {
-        let part = raw.trim();
-        if part.is_empty() {
-            continue;
-        }
-        let lower = part.to_ascii_lowercase();
-        match lower.as_str() {
-            "ctrl" | "control" => ctrl = true,
-            "alt" | "opt" | "option" => alt = true,
-            "shift" => shift = true,
-            "super" | "meta" | "win" | "cmd" | "command" => super_key = true,
-            _ => key = Some(lower),
+    let (modifiers, key) = shortcut_parts(combo);
+    let mut result = String::with_capacity(combo.len());
+    for (bit, name) in [(1, "ctrl"), (2, "alt"), (4, "shift"), (8, "super")] {
+        if modifiers & bit != 0 {
+            if !result.is_empty() {
+                result.push('+');
+            }
+            result.push_str(name);
         }
     }
-
-    let mut parts = Vec::new();
-    if ctrl {
-        parts.push("ctrl".to_string());
+    if let Some(key) = key {
+        if !result.is_empty() {
+            result.push('+');
+        }
+        result.extend(key.chars().map(|ch| ch.to_ascii_lowercase()));
     }
-    if alt {
-        parts.push("alt".to_string());
-    }
-    if shift {
-        parts.push("shift".to_string());
-    }
-    if super_key {
-        parts.push("super".to_string());
-    }
-    if let Some(k) = key {
-        parts.push(k);
-    }
-    parts.join("+")
+    result
 }
 
 /// Detects duplicate shortcut combos after normalization, returning `(combo, target_a, target_b)`.
@@ -225,6 +249,23 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_comparison_matches_normalization_without_allocating_strings() {
+        for (left, right, equal) in [
+            ("Control+Shift+T", "shift+ctrl+t", true),
+            ("Meta+XF86AudioMute", "SUPER+xf86audiomute", true),
+            ("Ctrl+T", "Ctrl+Shift+T", false),
+            ("Control+T", "Alt+T", false),
+            ("Meta", "Super", true),
+        ] {
+            assert_eq!(shortcut_combos_equal(left, right), equal);
+            assert_eq!(
+                normalize_shortcut_combo(left) == normalize_shortcut_combo(right),
+                equal
+            );
+        }
+    }
 
     #[test]
     fn desktop_commands_have_unique_ids_and_no_default_shortcut_collisions() {

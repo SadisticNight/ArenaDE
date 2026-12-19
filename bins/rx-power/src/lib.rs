@@ -1240,6 +1240,22 @@ pub fn run_main() {
                 run_self_test();
                 return;
             }
+            "--brightness-up" | "--brightness-down" => {
+                let step = if arg == "--brightness-up" {
+                    "+5%"
+                } else {
+                    "5%-"
+                };
+                match Command::new("brightnessctl")
+                    .args(["--class=backlight", "--min-value=1", "set", step])
+                    .status()
+                {
+                    Ok(status) if status.success() => {}
+                    Ok(status) => eprintln!("rx-power: brightnessctl failed: {status}"),
+                    Err(err) => eprintln!("rx-power: brightnessctl: {err}"),
+                }
+                return;
+            }
             "--once" => once = true,
             "--popup" => popup = true,
             "--low-battery-alert" => low_battery_alert = true,

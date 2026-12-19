@@ -614,7 +614,7 @@ impl IconCache {
         let mut cache = Self::new(theme_name);
         let mut loader = Self::new(theme_name);
         let (tx, requests) = std::sync::mpsc::sync_channel::<IconRequest>(MAX_ICON_SLOTS);
-        let (results, rx) = std::sync::mpsc::channel();
+        let (results, rx) = std::sync::mpsc::sync_channel(MAX_ICON_SLOTS);
         let waker = Arc::new(OnceLock::<WakeHandle>::new());
         let worker_waker = Arc::clone(&waker);
         std::thread::spawn(move || {

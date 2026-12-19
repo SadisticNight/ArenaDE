@@ -712,8 +712,8 @@ fn replace_or_insert_labwc_block(xml: &str, tag: &str, block: &str) -> String {
     insert_before_labwc_close(xml, block)
 }
 
-/// Ensures `labwc/rc.xml` configures the ArenaDE Fluent theme, client decorations,
-/// and CSD window rules while preserving `<keyboard>`, `<desktops>`, and `<libinput>`.
+/// Ensures the Fluent theme and compositor decorations are available for applications
+/// without their own window controls, preserving unrelated user configuration.
 pub fn ensure_labwc_rc_xml(
     existing: &str,
     tokens: &FluentWindowTokens,
@@ -728,7 +728,7 @@ pub fn ensure_labwc_rc_xml(
     if !xml.contains("<core>") && !xml.contains("<core ") {
         xml = insert_before_labwc_close(
             &xml,
-            "  <core>\n    <decoration>client</decoration>\n  </core>",
+            "  <core>\n    <decoration>server</decoration>\n  </core>",
         );
     }
 
@@ -744,27 +744,56 @@ pub fn ensure_labwc_rc_xml(
     );
     xml = replace_or_insert_labwc_block(&xml, "theme", &theme_block);
 
-    if !xml.contains("<windowRules>") {
-        let mut rules = String::from("  <windowRules>\n");
-        for ident in [
-            "*firefox*",
-            "*chromium*",
-            "*chrome*",
-            "*brave*",
-            "*vivaldi*",
-            "*code*",
-            "*discord*",
-            "*obsidian*",
-            "*spotify*",
-        ] {
-            use core::fmt::Write as _;
-            let _ = writeln!(
-                rules,
-                "    <windowRule identifier=\"{ident}\" serverDecoration=\"no\">\n      <action name=\"SetDecorations\" decorations=\"none\" />\n    </windowRule>"
-            );
+    // Migrate only the decoration policy and exact rules written by older ArenaDE
+    // versions. Application names alone cannot tell us whether CSD is implemented.
+    if let Some(start) = xml.find("<core>") {
+        if let Some(end) = xml[start..].find("</core>") {
+            let core = &xml[start..start + end];
+            let core = if core.contains("<decoration>") {
+                core.replace(
+                    "<decoration>client</decoration>",
+                    "<decoration>server</decoration>",
+                )
+            } else {
+                format!("{core}    <decoration>server</decoration>\n")
+            };
+            xml.replace_range(start..start + end, &core);
         }
-        rules.push_str("  </windowRules>");
-        xml = insert_before_labwc_close(&xml, &rules);
+    }
+    for ident in [
+        "*firefox*",
+        "*chromium*",
+        "*chrome*",
+        "*brave*",
+        "*vivaldi*",
+        "*code*",
+        "*discord*",
+        "*obsidian*",
+        "*spotify*",
+    ] {
+        let legacy = format!(
+            "<windowRule identifier=\"{ident}\" serverDecoration=\"no\"><action name=\"SetDecorations\" decorations=\"none\" /></windowRule>"
+        );
+        let compact = |text: &str| {
+            text.chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+        };
+        let legacy = compact(&legacy);
+        let mut offset = 0;
+        while let Some(start) = xml[offset..].find("<windowRule ") {
+            let start = offset + start;
+            let Some(end) = xml[start..].find("</windowRule>") else {
+                break;
+            };
+            let end = start + end + "</windowRule>".len();
+            if compact(&xml[start..end]) == legacy {
+                xml.replace_range(start..end, "");
+                offset = start;
+            } else {
+                offset = start + "<windowRule ".len();
+            }
+        }
     }
 
     if !xml.contains("<keyboard>") && !xml.contains("<keyboard/>") {
@@ -1002,9 +1031,8 @@ mod tests {
 
         let rc_xml = std::fs::read_to_string(cfg_dir.join("labwc/rc.xml")).unwrap();
         assert!(rc_xml.contains("<name>ArenaDE-Fluent-Dark</name>"));
-        assert!(rc_xml.contains("<decoration>client</decoration>"));
-        assert!(rc_xml.contains("<windowRules>"));
-        assert!(rc_xml.contains("*firefox*"));
+        assert!(rc_xml.contains("<decoration>server</decoration>"));
+        assert!(!rc_xml.contains("serverDecoration=\"no\""));
 
         let gtk3_css = std::fs::read_to_string(cfg_dir.join("gtk-3.0/gtk.css")).unwrap();
         assert!(gtk3_css.contains("@import 'colors.css';"));
@@ -1032,9 +1060,31 @@ mod tests {
         assert_eq!(env_2.matches("MOZ_GTK_TITLEBAR_DECORATION=").count(), 1);
         let rc_xml_2 = std::fs::read_to_string(cfg_dir.join("labwc/rc.xml")).unwrap();
         assert_eq!(rc_xml_2.matches("<theme>").count(), 1);
-        assert_eq!(rc_xml_2.matches("<windowRules>").count(), 1);
+        assert_eq!(rc_xml, rc_xml_2);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn labwc_migrates_legacy_rules_without_removing_custom_rules() {
+        let existing = r#"<labwc_config>
+<core><decoration>client</decoration><gap>7</gap></core>
+<windowRules>
+<windowRule identifier="*brave*" serverDecoration="no">
+  <action name="SetDecorations" decorations="none" />
+</windowRule>
+<windowRule identifier="*code*" serverDecoration="no"><action name="SetDecorations" decorations="none" /></windowRule>
+<windowRule identifier="custom" serverDecoration="no" />
+<windowRule identifier="*brave*"><action name="MoveToDesktop" to="2" /></windowRule>
+</windowRules>
+</labwc_config>"#;
+        let tokens = FluentWindowTokens::dark();
+        let updated = ensure_labwc_rc_xml(existing, &tokens, "Sans");
+        assert!(updated.contains("<decoration>server</decoration><gap>7</gap>"));
+        assert!(!updated.contains("SetDecorations"));
+        assert!(updated.contains(r#"identifier="custom" serverDecoration="no""#));
+        assert!(updated.contains(r#"name="MoveToDesktop" to="2""#));
+        assert_eq!(updated, ensure_labwc_rc_xml(&updated, &tokens, "Sans"));
     }
 
     #[test]
@@ -1069,7 +1119,7 @@ mod tests {
         let repaired = ensure_labwc_rc_xml(broken, &tokens, "Sans");
         assert!(is_valid_labwc_rc_xml(&repaired));
         assert!(repaired.contains("<name>ArenaDE-Fluent-Dark</name>"));
-        assert!(repaired.contains("<windowRules>"));
+        assert!(repaired.contains("<decoration>server</decoration>"));
         assert!(repaired.contains(r#"key="Print""#));
         assert!(repaired.contains(r#"command="rx-shot""#));
     }

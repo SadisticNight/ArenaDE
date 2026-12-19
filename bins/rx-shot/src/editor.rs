@@ -1624,7 +1624,10 @@ impl SnippingApp {
         };
         let raw = self.save_as_name.as_str().trim();
         let stem = if raw.is_empty() { "Captura" } else { raw };
-        let filename = format!("{}.{ext}", stem.trim_end_matches(".png").trim_end_matches(".jpg"));
+        let filename = format!(
+            "{}.{ext}",
+            stem.trim_end_matches(".png").trim_end_matches(".jpg")
+        );
         let directory = self.settings.screenshots_dir.clone();
         let waker = self.save_picker_waker.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1645,7 +1648,8 @@ impl SnippingApp {
                     return Err("El explorador no pudo completar Guardar como".into());
                 }
                 let selected = std::str::from_utf8(&output.stdout)
-                    .map_err(|error| error.to_string())?.trim_end_matches(['\r', '\n']);
+                    .map_err(|error| error.to_string())?
+                    .trim_end_matches(['\r', '\n']);
                 if selected.is_empty() {
                     return Ok(None);
                 }
@@ -1653,12 +1657,18 @@ impl SnippingApp {
                 if !target.is_absolute() {
                     return Err("El explorador devolvió una ruta no absoluta".into());
                 }
-                if !target.extension().and_then(|value| value.to_str())
-                    .is_some_and(|value| value.eq_ignore_ascii_case(ext)
-                        || (ext == "jpg" && value.eq_ignore_ascii_case("jpeg"))) {
+                if !target
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .is_some_and(|value| {
+                        value.eq_ignore_ascii_case(ext)
+                            || (ext == "jpg" && value.eq_ignore_ascii_case("jpeg"))
+                    })
+                {
                     return Err(format!("Conserva la extensión .{ext} del formato elegido"));
                 }
-                std::fs::write(&target, bytes).map_err(|error| format!("Error al guardar: {error}"))?;
+                std::fs::write(&target, bytes)
+                    .map_err(|error| format!("Error al guardar: {error}"))?;
                 Ok(Some(target))
             })();
             let _ = tx.send(result);
@@ -2255,7 +2265,9 @@ impl XdgAppHandler for SnippingApp {
         let result = match rx.try_recv() {
             Ok(result) => result,
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("El selector se cerró sin responder".into()),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("El selector se cerró sin responder".into())
+            }
         };
         self.save_picker_rx = None;
         match result {
@@ -2281,7 +2293,11 @@ impl XdgAppHandler for SnippingApp {
         bump: &Bump,
     ) -> bool {
         let picker_input = InputState::new();
-        let input = if self.save_picker_rx.is_some() { &picker_input } else { input };
+        let input = if self.save_picker_rx.is_some() {
+            &picker_input
+        } else {
+            input
+        };
         let theme = resolve_theme(base_theme, self.settings.theme_pref);
         let w = canvas.width() as f32;
         let h = canvas.height() as f32;
@@ -2966,8 +2982,20 @@ impl SnippingApp {
         if has_image && save_as_r.contains(px, py) {
             canvas.fill_rounded_rect(save_as_r, 6.0, theme.bg_hover);
         }
-        draw_icon(canvas, ShotIcon::Save, UiRect::new(save_as_r.x + 2.0, y + 3.0, 24.0, 24.0), right_fg, theme.accent);
-        canvas.draw_text(text, "Guardar como…", UiRect::new(save_as_r.x + 28.0, y + 7.0, 92.0, 18.0), right_fg, 12.0);
+        draw_icon(
+            canvas,
+            ShotIcon::Save,
+            UiRect::new(save_as_r.x + 2.0, y + 3.0, 24.0, 24.0),
+            right_fg,
+            theme.accent,
+        );
+        canvas.draw_text(
+            text,
+            "Guardar como…",
+            UiRect::new(save_as_r.x + 28.0, y + 7.0, 92.0, 18.0),
+            right_fg,
+            12.0,
+        );
         if has_image && save_as_r.contains(px, py) && input.pointer_just_released {
             self.open_save_as_modal();
         }

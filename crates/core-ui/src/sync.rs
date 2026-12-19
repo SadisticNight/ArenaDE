@@ -283,6 +283,10 @@ pub fn sync_desktop_appearance_in(config_dir: &Path, cfg: &ArenaConfig) -> Resul
         _ => "hintslight",
     };
     let gtk_pairs = [
+        (
+            "gtk-decoration-layout",
+            "menu:minimize,maximize,close".to_string(),
+        ),
         ("gtk-theme-name", cfg.gtk_theme.as_str().to_string()),
         ("gtk-icon-theme-name", effective_icon_theme.clone()),
         ("gtk-font-name", gtk_font.clone()),
@@ -496,6 +500,9 @@ mod tests {
         assert!(gtk3.contains("gtk-font-name=Hack Nerd Font 10.5"));
         let gtk4 = std::fs::read_to_string(tmp.join("gtk-4.0/settings.ini")).unwrap();
         assert!(gtk4.contains("gtk-font-name=Hack Nerd Font 10.5"));
+        for settings in [&gtk3, &gtk4] {
+            assert!(settings.contains("gtk-decoration-layout=menu:minimize,maximize,close"));
+        }
         assert!(kde.contains("font=Hack Nerd Font,10.5,-1,5,400"));
         assert!(gtk3.contains("gtk-icon-theme-name=Fekete"));
         assert!(gtk3.contains("gtk-cursor-theme-name=Oxygen_Black"));

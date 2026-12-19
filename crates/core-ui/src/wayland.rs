@@ -72,6 +72,10 @@ use smithay_client_toolkit::{
     },
 };
 pub use wayland_client;
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
+    zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+    zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+};
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{
     wl_data_device::WlDataDevice, wl_data_device_manager::DndAction, wl_data_source::WlDataSource,
@@ -935,6 +939,11 @@ pub type LayerGeometryUpdate = ((i32, i32, i32, i32), (u32, u32));
 
 /// Callback trait implemented by Phase 2 ephemeral `xdg-shell` applications.
 pub trait XdgAppHandler {
+    /// Temporarily deliver compositor shortcuts to the focused shortcut editor.
+    fn capturing_global_shortcut(&self) -> bool {
+        false
+    }
+
     /// Return false to keep the window open while confirming unsaved changes.
     fn close_requested(&mut self) -> bool {
         true
@@ -1169,6 +1178,14 @@ pub trait LayerAppHandler {
     fn uses_window_material(&self) -> bool {
         true
     }
+    /// Provides the event-loop wake handle to background workers.
+    fn set_waker(&mut self, _waker: WakeHandle) {}
+
+    /// Imports completed background work before painting; true invalidates panel and popup.
+    fn poll_background(&mut self) -> bool {
+        false
+    }
+
     /// Returns whether periodic application state changes need a new frame.
     fn on_tick(&mut self) -> bool {
         true
@@ -1844,7 +1861,11 @@ impl ImeRuntime {
     }
 }
 
+struct ShortcutInhibitUdata;
+
 struct XdgRunner<A: XdgAppHandler> {
+    shortcut_inhibit_manager: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
+    shortcut_inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
     background_blur: Option<OrgKdeKwinBlur>,
     background_effect_manager: Option<ExtBackgroundEffectManagerV1>,
     background_effect: Option<ExtBackgroundEffectSurfaceV1>,
@@ -1976,6 +1997,20 @@ impl<A: XdgAppHandler + 'static> XdgRunner<A> {
         let app = &mut self.app;
         self.ui
             .present_frame(&surface, |c, t, i, th, b| app.frame(c, t, i, th, b));
+        if self.app.capturing_global_shortcut() && !self.ui.input.focus_lost {
+            if self.shortcut_inhibitor.is_none() {
+                if let (Some(manager), Some(seat)) = (&self.shortcut_inhibit_manager, &self.seat) {
+                    self.shortcut_inhibitor = Some(manager.inhibit_shortcuts(
+                        self.window.wl_surface(),
+                        seat,
+                        &self.qh,
+                        ShortcutInhibitUdata,
+                    ));
+                }
+            }
+        } else if let Some(inhibitor) = self.shortcut_inhibitor.take() {
+            inhibitor.destroy();
+        }
         if let Some(action) = self.ui.caption_action.take() {
             match action {
                 crate::caption::Action::Close => {
@@ -2354,6 +2389,8 @@ fn run_xdg_app_with_decorations<A: XdgAppHandler + 'static>(
         None => false,
     };
     let mut runner = XdgRunner {
+        shortcut_inhibit_manager: globals.bind(&qh, 1..=1, ShortcutInhibitUdata).ok(),
+        shortcut_inhibitor: None,
         background_blur,
         background_effect_manager,
         background_effect,
@@ -3100,6 +3137,34 @@ delegate_registry!(
 smithay_client_toolkit::delegate_dispatch2!(
     @<A: XdgAppHandler + 'static> XdgRunner<A>
 );
+
+impl<A: XdgAppHandler> Dispatch2<ZwpKeyboardShortcutsInhibitManagerV1, XdgRunner<A>>
+    for ShortcutInhibitUdata
+{
+    fn event(
+        &self,
+        _: &mut XdgRunner<A>,
+        _: &ZwpKeyboardShortcutsInhibitManagerV1,
+        _: <ZwpKeyboardShortcutsInhibitManagerV1 as Proxy>::Event,
+        _: &Connection,
+        _: &QueueHandle<XdgRunner<A>>,
+    ) {
+    }
+}
+
+impl<A: XdgAppHandler> Dispatch2<ZwpKeyboardShortcutsInhibitorV1, XdgRunner<A>>
+    for ShortcutInhibitUdata
+{
+    fn event(
+        &self,
+        _: &mut XdgRunner<A>,
+        _: &ZwpKeyboardShortcutsInhibitorV1,
+        _: <ZwpKeyboardShortcutsInhibitorV1 as Proxy>::Event,
+        _: &Connection,
+        _: &QueueHandle<XdgRunner<A>>,
+    ) {
+    }
+}
 
 impl<A: XdgAppHandler> Dispatch2<ZwpTextInputManagerV3, XdgRunner<A>> for TextInputMgrUdata {
     fn event(
@@ -4112,7 +4177,7 @@ pub fn run_layer_app<A: LayerAppHandler + 'static>(
     let waker = WakeHandle { ping };
     loop_handle.insert_source(ping_source, |_, _, _| {})?;
     let mut dnd = DndRuntime::new(DataDeviceManagerState::bind(&globals, &qh).ok());
-    dnd.set_waker(waker);
+    dnd.set_waker(waker.clone());
     let mut runner = LayerRunner {
         registry_state: RegistryState::new(&globals),
         seat_state: SeatState::new(&globals, &qh),
@@ -4156,6 +4221,8 @@ pub fn run_layer_app<A: LayerAppHandler + 'static>(
         ui,
         app,
     };
+
+    runner.app.set_waker(waker);
 
     let _ = event_queue.roundtrip(&mut runner);
     let _ = event_queue.roundtrip(&mut runner);
@@ -4463,6 +4530,12 @@ pub fn run_layer_app<A: LayerAppHandler + 'static>(
         for drop_ev in runner.dnd.poll_drops() {
             runner.app.on_dnd_drop(drop_ev);
             runner.ui.needs_redraw = true;
+        }
+        if runner.app.poll_background() {
+            runner.ui.needs_redraw = true;
+            if let Some(popup) = runner.active_popup.as_mut() {
+                popup.needs_redraw = true;
+            }
         }
         if runner.ui.needs_redraw && !runner.ui.first_configure && !runner.ui.exit {
             runner.render_and_present();

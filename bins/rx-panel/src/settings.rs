@@ -19,7 +19,7 @@ const GROUPING: [(&str, TaskbarGrouping); 3] = [
     ("Nunca", TaskbarGrouping::Never),
 ];
 
-const SYSTEM_ICONS: [(&str, &str, PanelPlugin); 7] = [
+const SYSTEM_ICONS: [(&str, &str, PanelPlugin); 6] = [
     (
         "Reloj y campana de notificaciones",
         "clock",
@@ -30,7 +30,6 @@ const SYSTEM_ICONS: [(&str, &str, PanelPlugin); 7] = [
         "kbindicator",
         PanelPlugin::KbIndicator,
     ),
-    ("Brillo de pantalla", "backlight", PanelPlugin::Backlight),
     ("Medidor de CPU", "cpuload", PanelPlugin::CpuLoad),
     ("Sensores", "sensors", PanelPlugin::Sensors),
     ("Estado del sistema", "sysstat", PanelPlugin::SysStat),

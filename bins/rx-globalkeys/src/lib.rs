@@ -5,8 +5,7 @@
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use core_ui::config::{is_menu_shortcut_command, shortcuts_with_menu_default};
@@ -291,7 +290,7 @@ fn render_labwc_keyboard_xml(existing: &str, entries: &[ShortcutEntry]) -> Strin
             let end = end_rel + "</keyboard>".len();
             let mut out = String::with_capacity(existing.len() + block.len());
             out.push_str(&existing[..start]);
-            out.push_str(block.trim_end_matches('\n'));
+            out.push_str(block.trim_start_matches(' ').trim_end_matches('\n'));
             out.push_str(&existing[end..]);
             return out;
         }
@@ -512,8 +511,9 @@ fn apply_shortcuts_to_compositors(entries: &[ShortcutEntry]) {
     let kglobal_path = cfg_dir.join("kglobalshortcutsrc");
     let existing_kglobal = std::fs::read_to_string(&kglobal_path).unwrap_or_default();
     let updated_kglobal = render_kglobalshortcutsrc(&existing_kglobal, entries);
+    let mut kwin_changed = false;
     if updated_kglobal != existing_kglobal {
-        let _ = std::fs::write(&kglobal_path, updated_kglobal);
+        kwin_changed = std::fs::write(&kglobal_path, updated_kglobal).is_ok();
     }
     let legacy_meta = "org.kde.kglobalaccel,/component/arenade_menu_desktop,org.kde.kglobalaccel.Component,invokeShortcut,_launch";
     let kwin_path = cfg_dir.join("kwinrc");
@@ -530,21 +530,23 @@ fn apply_shortcuts_to_compositors(entries: &[ShortcutEntry]) {
             }
         }
         if updated != config {
-            let _ = std::fs::write(kwin_path, updated);
+            kwin_changed |= std::fs::write(kwin_path, updated).is_ok();
         }
     }
-    let _ = Command::new("dbus-send")
-        .args([
-            "--session",
-            "--type=method_call",
-            "--dest=org.kde.KWin",
-            "/KWin",
-            "org.kde.KWin.reconfigure",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    if kwin_changed {
+        let _ = Command::new("dbus-send")
+            .args([
+                "--session",
+                "--type=method_call",
+                "--dest=org.kde.KWin",
+                "/KWin",
+                "org.kde.KWin.reconfigure",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 
     // 2. labwc: update <keyboard> block in rc.xml and run labwc --reconfigure.
     let labwc_dir = cfg_dir.join("labwc");
@@ -554,14 +556,18 @@ fn apply_shortcuts_to_compositors(entries: &[ShortcutEntry]) {
         let existing_rc = std::fs::read_to_string(&rc_path).unwrap_or_default();
         let updated_rc = render_labwc_keyboard_xml(&existing_rc, entries);
         if updated_rc != existing_rc {
-            let _ = std::fs::write(&rc_path, updated_rc);
+            match std::fs::write(&rc_path, updated_rc) {
+                Ok(()) => {
+                    let _ = Command::new("labwc")
+                        .arg("--reconfigure")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+                Err(error) => eprintln!("rx-globalkeys: no se pudo guardar rc.xml: {error}"),
+            }
         }
-        let _ = Command::new("labwc")
-            .arg("--reconfigure")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
     }
 
     // 3. Sway: update delimited block in ~/.config/sway/config + swaymsg reload.
@@ -653,7 +659,7 @@ fn load_entries() -> Vec<ShortcutEntry> {
         core_ui::config::load_shortcut_config(&config_dir).unwrap_or_default(),
     );
     let entries = with_snap_default(with_task_manager_default(with_display_recovery(
-        parse_shortcuts_conf(&content),
+        parse_shortcuts_conf(&core_ui::config::shortcuts_with_hardware_defaults(content)),
     )));
     let enabled_pairs = entries.iter().filter(|e| e.enabled).map(|e| {
         let target = if e.exec.is_empty() {
@@ -740,8 +746,13 @@ fn spawn_shortcut_action(entry: &ShortcutEntry) -> Option<Child> {
         .ok()
 }
 
+enum GlobalKeysEvent {
+    Pressed(String),
+    Reload,
+}
+
 struct GlobalKeysDbus {
-    reload_flag: Arc<AtomicBool>,
+    events: mpsc::SyncSender<GlobalKeysEvent>,
 }
 
 #[zbus::interface(name = "org.arenade.GlobalKeys")]
@@ -752,8 +763,9 @@ impl GlobalKeysDbus {
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> zbus::fdo::Result<()> {
         core_ui::security::require_session_user(bus, &header).await?;
-        self.reload_flag.store(true, Ordering::SeqCst);
-        Ok(())
+        self.events
+            .try_send(GlobalKeysEvent::Reload)
+            .map_err(|_| zbus::fdo::Error::Failed("No se pudo encolar la recarga".into()))
     }
 }
 
@@ -868,9 +880,9 @@ fn register_with_kglobalaccel(conn: &Connection, entries: &[ShortcutEntry]) {
 }
 
 pub fn run_on_session_bus(conn: &Connection) {
-    let reload_flag = Arc::new(AtomicBool::new(false));
+    let (event_tx, events) = mpsc::sync_channel(64);
     let iface = GlobalKeysDbus {
-        reload_flag: Arc::clone(&reload_flag),
+        events: event_tx.clone(),
     };
     if let Err(err) = conn.object_server().at("/GlobalKeys", iface) {
         eprintln!("rx-globalkeys: no se pudo exportar /GlobalKeys ({err})");
@@ -880,15 +892,18 @@ pub fn run_on_session_bus(conn: &Connection) {
         eprintln!("rx-globalkeys: no se pudo registrar nombre D-Bus ({err})");
     }
 
-    run_loop(conn, &reload_flag);
+    run_loop(conn, event_tx, events);
 }
 
-fn run_loop(conn: &Connection, reload_flag: &AtomicBool) {
+fn run_loop(
+    conn: &Connection,
+    pressed: mpsc::SyncSender<GlobalKeysEvent>,
+    events: mpsc::Receiver<GlobalKeysEvent>,
+) {
     let mut entries = load_entries();
     apply_shortcuts_to_compositors(&entries);
     register_with_kglobalaccel(conn, &entries);
 
-    let (pressed, events) = mpsc::channel();
     let signal_conn = conn.clone();
     std::thread::spawn(move || {
         let Ok(proxy) = Proxy::new(
@@ -904,7 +919,7 @@ fn run_loop(conn: &Connection, reload_flag: &AtomicBool) {
         };
         for msg in signals {
             if let Ok((_, action, _)) = msg.body().deserialize::<(String, String, i64)>() {
-                if pressed.send(action).is_err() {
+                if pressed.send(GlobalKeysEvent::Pressed(action)).is_err() {
                     break;
                 }
             }
@@ -914,13 +929,21 @@ fn run_loop(conn: &Connection, reload_flag: &AtomicBool) {
     let mut children = Vec::<Child>::new();
     loop {
         children.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
-        if reload_flag.swap(false, Ordering::SeqCst) {
-            entries = load_entries();
-            apply_shortcuts_to_compositors(&entries);
-            register_with_kglobalaccel(conn, &entries);
-        }
-        match events.recv_timeout(Duration::from_millis(250)) {
-            Ok(action) => {
+        // No timer in idle labwc sessions. Only live KWin action children need reaping.
+        let event = if children.is_empty() {
+            events
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        } else {
+            events.recv_timeout(Duration::from_millis(250))
+        };
+        match event {
+            Ok(GlobalKeysEvent::Reload) => {
+                entries = load_entries();
+                apply_shortcuts_to_compositors(&entries);
+                register_with_kglobalaccel(conn, &entries);
+            }
+            Ok(GlobalKeysEvent::Pressed(action)) => {
                 let entry = entries.iter().find(|entry| {
                     entry.enabled
                         && if action == MENU_ACTION {
@@ -933,18 +956,16 @@ fn run_loop(conn: &Connection, reload_flag: &AtomicBool) {
                     children.push(child);
                 }
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                std::thread::sleep(Duration::from_millis(250));
-            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
 }
 
 fn run_daemon() {
-    let reload_flag = Arc::new(AtomicBool::new(false));
+    let (event_tx, events) = mpsc::sync_channel(64);
     let iface = GlobalKeysDbus {
-        reload_flag: Arc::clone(&reload_flag),
+        events: event_tx.clone(),
     };
     let conn = match ConnBuilder::session()
         .and_then(|b| b.name("org.arenade.GlobalKeys"))
@@ -959,7 +980,7 @@ fn run_daemon() {
         }
     };
 
-    run_loop(&conn, &reload_flag);
+    run_loop(&conn, event_tx, events);
 }
 
 pub fn run_main() {
@@ -1008,6 +1029,58 @@ Exec=sh -c "killall -9 kwin_x11; sleep 0.2; kwin_x11 --replace"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unchanged_labwc_bindings_do_not_accumulate_indentation_or_trigger_reload() {
+        let entries = parse_shortcuts_conf("[XF86AudioMute.1]\nExec=rx-audio --toggle-mute\n");
+        let first = render_labwc_keyboard_xml("", &entries);
+        assert_eq!(render_labwc_keyboard_xml(&first, &entries), first);
+        let inline = "<labwc_config><keyboard><default/></keyboard><theme/></labwc_config>";
+        let updated = render_labwc_keyboard_xml(inline, &entries);
+        assert_eq!(render_labwc_keyboard_xml(&updated, &entries), updated);
+        assert!(updated.contains("<theme/>"));
+    }
+
+    #[test]
+    fn hardware_defaults_work_without_lxqt_and_preserve_user_choices() {
+        let content = core_ui::config::shortcuts_with_hardware_defaults(String::new());
+        let defaults = parse_shortcuts_conf(&content);
+        assert_eq!(
+            core_ui::config::shortcuts_with_hardware_defaults(content.clone()),
+            content
+        );
+        let xml = render_labwc_keyboard_xml("", &defaults);
+        for command in [
+            "rx-audio --vol-up",
+            "rx-audio --vol-down",
+            "rx-audio --toggle-mute",
+            "rx-power --brightness-up",
+            "rx-power --brightness-down",
+            "rx-runner",
+            "rx-terminal",
+        ] {
+            assert!(xml.contains(command));
+        }
+        let raw = "[XF86AudioMute.1]\nEnabled=false\nExec=custom-mute\n[Ctrl%2BAlt%2BT.2]\nExec=custom-terminal\n";
+        let saved = parse_shortcuts_conf(raw);
+        let entries = parse_shortcuts_conf(&core_ui::config::shortcuts_with_hardware_defaults(
+            raw.into(),
+        ));
+        assert_eq!(&entries[..2], saved.as_slice());
+        let xml = render_labwc_keyboard_xml("", &entries);
+        assert!(!xml.contains("rx-audio --toggle-mute"));
+        assert!(!xml.contains("rx-terminal"));
+        assert!(xml.contains("custom-terminal"));
+    }
+
+    #[test]
+    fn saved_hardware_removals_are_not_recreated() {
+        let saved = format!("[General]\n{}\n", core_ui::config::HARDWARE_SHORTCUTS_SAVED);
+        assert_eq!(
+            core_ui::config::shortcuts_with_hardware_defaults(saved.clone()),
+            saved
+        );
+    }
 
     #[test]
     fn menu_defaults_to_meta_and_honors_saved_shortcuts() {

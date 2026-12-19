@@ -37,6 +37,64 @@ pub const MENU_SHORTCUT_SAVED: &str = "ArenaDEMenuShortcutSaved=true";
 pub const DEFAULT_MENU_SHORTCUT: &str =
     "[Meta.0]\nComment=Menú principal\nEnabled=true\nExec=rx-menu\n";
 
+pub const HARDWARE_SHORTCUTS_SAVED: &str = "ArenaDEHardwareShortcutsSaved=true";
+pub const HARDWARE_SHORTCUTS: &[(&str, &str, &str)] = &[
+    ("XF86AudioRaiseVolume", "rx-audio --vol-up", "Subir volumen"),
+    (
+        "XF86AudioLowerVolume",
+        "rx-audio --vol-down",
+        "Bajar volumen",
+    ),
+    ("XF86AudioMute", "rx-audio --toggle-mute", "Silenciar audio"),
+    (
+        "XF86MonBrightnessUp",
+        "rx-power --brightness-up",
+        "Subir brillo",
+    ),
+    (
+        "XF86MonBrightnessDown",
+        "rx-power --brightness-down",
+        "Bajar brillo",
+    ),
+    ("Alt+F2", "rx-runner", "Ejecutar comando"),
+    ("Control+Alt+T", "rx-terminal", "Terminal"),
+    ("Meta+L", "rx-lock", "Bloquear pantalla"),
+];
+
+/// Migrate missing defaults once; a saved list also records deliberate removals.
+pub fn shortcuts_with_hardware_defaults(mut content: String) -> String {
+    if content
+        .lines()
+        .any(|line| line.trim() == HARDWARE_SHORTCUTS_SAVED)
+    {
+        return content;
+    }
+    let keys: Vec<_> = content
+        .lines()
+        .filter_map(|line| {
+            let section = line.trim().strip_prefix('[')?.strip_suffix(']')?;
+            let combo = section
+                .rsplit_once('.')
+                .filter(|(_, suffix)| suffix.chars().all(|c| c.is_ascii_digit()))
+                .map_or(section, |(combo, _)| combo)
+                .replace("%2B", "+")
+                .replace("%2b", "+");
+            Some(crate::commands::normalize_shortcut_combo(&combo))
+        })
+        .collect();
+    for (index, (combo, command, label)) in HARDWARE_SHORTCUTS.iter().enumerate() {
+        if !keys.contains(&crate::commands::normalize_shortcut_combo(combo)) {
+            let _ = write!(
+                content,
+                "\n[{}.{}]\nComment={label}\nEnabled=true\nExec={command}\n",
+                combo.replace('+', "%2B"),
+                1000 + index
+            );
+        }
+    }
+    content
+}
+
 /// Reads ArenaDE shortcuts, importing the previous file only when the new one is absent.
 pub fn load_shortcut_config(config_dir: &Path) -> std::io::Result<String> {
     use crate::security::{read_text, THEME_LIMIT};
@@ -242,7 +300,7 @@ impl Default for ArenaConfig {
             panel_icon_theme: InlineStr::from_str_truncate("ArenaDE-Cobre-Panel"),
             panel_output: InlineStr::new(),
             panel_plugins: InlineStr::from_str_truncate(
-                "mainmenu,desktopswitch,quicklaunch,taskbar,backlight,cpuload,tray,kbindicator,clock,showdesktop",
+                "mainmenu,desktopswitch,quicklaunch,taskbar,cpuload,tray,kbindicator,clock,showdesktop",
             ),
             quicklaunch: InlineStr::from_str_truncate(
                 "Archivos|rx-fm|system-file-manager;TArena|rx-terminal|rx-terminal;Firefox|firefox|firefox",
@@ -2073,7 +2131,7 @@ panel_position = \"bottom\"
 panel_icon_size = 32
 panel_icon_theme = \"ArenaDE-Cobre-Panel\"
 panel_output = \"\"
-panel_plugins = \"mainmenu,desktopswitch,quicklaunch,taskbar,backlight,cpuload,tray,kbindicator,clock,showdesktop\"
+panel_plugins = \"mainmenu,desktopswitch,quicklaunch,taskbar,cpuload,tray,kbindicator,clock,showdesktop\"
 quicklaunch = \"Archivos|rx-fm|system-file-manager;TArena|rx-terminal|rx-terminal;Firefox|firefox|firefox\"
 panel_menu_icon = \"distro\"
 panel_clock_show_date = true
