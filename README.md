@@ -109,4 +109,4 @@ El código propio se distribuye bajo MIT, según `Cargo.toml`; consulta [LICENSE
 
 ## VirtualBox en un anfitrión ArenaDE
 
-El instalador crea una copia de usuario de los lanzadores conocidos de VirtualBox y configura `QT_QPA_PLATFORM=xcb` para sus comandos de inicio. Guarda un respaldo de los lanzadores locales modificados. El ajuste se aplica al próximo inicio completo de VirtualBox. En la ventana de la VM, selecciona portapapeles compartido bidireccional para intercambiar texto.
+El instalador crea una copia de usuario de los lanzadores conocidos de VirtualBox y configura `dbus-run-session -- env QT_QPA_PLATFORM=xcb` para sus comandos de inicio y acciones. Guarda un respaldo de los lanzadores locales modificados y evita duplicar el ajuste al reinstalar. El ajuste se aplica al próximo inicio completo de VirtualBox desde el menú de aplicaciones; no modifica el comando de la terminal. En la ventana de la VM, selecciona portapapeles compartido bidireccional para intercambiar texto.

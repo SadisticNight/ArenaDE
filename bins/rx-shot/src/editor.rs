@@ -1052,10 +1052,6 @@ pub struct SnippingApp {
     shape_drag_orig: Option<AnnotationOp>,
     save_picker_rx: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     save_picker_waker: Option<core_ui::WakeHandle>,
-    save_as_modal: bool,
-    save_as_format: SaveFormat,
-    save_as_name: InlineStr<128>,
-    save_as_est_bytes: Option<usize>,
     editing_shots_dir: bool,
     editing_rec_dir: bool,
     dir_input: InlineStr<128>,
@@ -1158,10 +1154,6 @@ impl SnippingApp {
             shape_drag_orig: None,
             save_picker_rx: None,
             save_picker_waker: None,
-            save_as_modal: false,
-            save_as_format: SaveFormat::Png,
-            save_as_name: InlineStr::new(),
-            save_as_est_bytes: None,
             editing_shots_dir: false,
             editing_rec_dir: false,
             dir_input: InlineStr::new(),
@@ -1544,11 +1536,7 @@ impl SnippingApp {
         Ok(img.path.clone())
     }
 
-    fn encode_composited_bytes(&self, fmt: SaveFormat) -> Result<Vec<u8>, String> {
-        let Some(ref img) = self.image else {
-            return Err("No hay captura cargada".to_string());
-        };
-        let pm = &img.composited;
+    fn encode_composited_bytes(pm: &Pixmap, fmt: SaveFormat) -> Result<Vec<u8>, String> {
         match fmt {
             SaveFormat::Png => pm.encode_png().map_err(|e| format!("PNG: {e}")),
             SaveFormat::Jpg => {
@@ -1579,31 +1567,6 @@ impl SnippingApp {
         }
     }
 
-    fn open_save_as_modal(&mut self) {
-        if self.image.is_none() {
-            return;
-        }
-        if self.needs_recomposite {
-            self.recomposite();
-        }
-        let stem = self
-            .image
-            .as_ref()
-            .and_then(|img| img.path.file_stem())
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty() && !s.starts_with("rx-shot-"))
-            .unwrap_or("Captura");
-        self.save_as_name = InlineStr::from_str_truncate(stem);
-        self.save_as_format = SaveFormat::Png;
-        self.save_as_est_bytes = self
-            .encode_composited_bytes(self.save_as_format)
-            .ok()
-            .map(|b| b.len());
-        self.save_as_modal = true;
-        self.top_popover = TopPopover::None;
-        self.bottom_popover = BottomPopover::None;
-    }
-
     fn save_as_with_file_manager(&mut self) {
         if self.save_picker_rx.is_some() {
             return;
@@ -1611,28 +1574,23 @@ impl SnippingApp {
         if self.needs_recomposite {
             self.recomposite();
         }
-        let bytes = match self.encode_composited_bytes(self.save_as_format) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.set_status(&error);
-                return;
-            }
+        let Some(image) = self.image.as_ref() else {
+            return;
         };
-        let ext = match self.save_as_format {
-            SaveFormat::Png => "png",
-            SaveFormat::Jpg => "jpg",
-        };
-        let raw = self.save_as_name.as_str().trim();
-        let stem = if raw.is_empty() { "Captura" } else { raw };
-        let filename = format!(
-            "{}.{ext}",
-            stem.trim_end_matches(".png").trim_end_matches(".jpg")
-        );
+        let stem = image
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && !s.starts_with("rx-shot-"))
+            .unwrap_or("Captura");
+        let filename = format!("{stem}.png");
+        let snapshot = image.composited.clone();
+        self.top_popover = TopPopover::None;
+        self.bottom_popover = BottomPopover::None;
         let directory = self.settings.screenshots_dir.clone();
         let waker = self.save_picker_waker.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.save_picker_rx = Some(rx);
-        self.save_as_modal = false;
         self.set_status("Elige dónde guardar la captura en el explorador");
         std::thread::spawn(move || {
             let result = (|| -> Result<Option<PathBuf>, String> {
@@ -1657,16 +1615,16 @@ impl SnippingApp {
                 if !target.is_absolute() {
                     return Err("El explorador devolvió una ruta no absoluta".into());
                 }
-                if !target
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .is_some_and(|value| {
-                        value.eq_ignore_ascii_case(ext)
-                            || (ext == "jpg" && value.eq_ignore_ascii_case("jpeg"))
-                    })
-                {
-                    return Err(format!("Conserva la extensión .{ext} del formato elegido"));
-                }
+                let format = match target.extension().and_then(|value| value.to_str()) {
+                    Some(ext) if ext.eq_ignore_ascii_case("png") => SaveFormat::Png,
+                    Some(ext)
+                        if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") =>
+                    {
+                        SaveFormat::Jpg
+                    }
+                    _ => return Err("Elige una extensión .png, .jpg o .jpeg".into()),
+                };
+                let bytes = Self::encode_composited_bytes(&snapshot, format)?;
                 std::fs::write(&target, bytes)
                     .map_err(|error| format!("Error al guardar: {error}"))?;
                 Ok(Some(target))
@@ -2352,7 +2310,7 @@ impl XdgAppHandler for SnippingApp {
             }
         }
 
-        let shortcut = if self.open_modal || self.save_as_modal || self.pending_action.is_some() {
+        let shortcut = if self.open_modal || self.pending_action.is_some() {
             ""
         } else {
             input.captured_shortcut.as_str()
@@ -2374,7 +2332,7 @@ impl XdgAppHandler for SnippingApp {
                 Ok(_) => self.set_status("Guardado en PNG"),
                 Err(e) => self.set_status(&e),
             },
-            "Control+Shift+S" if self.image.is_some() => self.open_save_as_modal(),
+            "Control+Shift+S" if self.image.is_some() => self.save_as_with_file_manager(),
             "Control+C" => self.copy_current(),
             "Control+R" if self.image.is_some() => {
                 self.ruler_visible = !self.ruler_visible;
@@ -2410,7 +2368,6 @@ impl XdgAppHandler for SnippingApp {
             self.apply_crop();
         }
         if !self.open_modal
-            && !self.save_as_modal
             && self.pending_action.is_none()
             && (input.key_delete || input.key_backspace)
         {
@@ -2436,7 +2393,7 @@ impl XdgAppHandler for SnippingApp {
             pointer_pos: (-1.0, -1.0),
             ..InputState::new()
         };
-        let input = if self.open_modal || self.save_as_modal || self.pending_action.is_some() {
+        let input = if self.open_modal || self.pending_action.is_some() {
             &neutral_input
         } else {
             input
@@ -2614,22 +2571,6 @@ impl XdgAppHandler for SnippingApp {
                 h,
             );
         }
-        if self.save_as_modal {
-            self.render_save_as_modal(
-                canvas,
-                text,
-                if self.pending_action.is_some() {
-                    &neutral_input
-                } else {
-                    modal_input
-                },
-                &theme,
-                bump,
-                w,
-                h,
-            );
-        }
-
         if self.pending_action.is_some() {
             self.render_save_confirmation(canvas, text, modal_input, &theme);
         }
@@ -2997,7 +2938,7 @@ impl SnippingApp {
             12.0,
         );
         if has_image && save_as_r.contains(px, py) && input.pointer_just_released {
-            self.open_save_as_modal();
+            self.save_as_with_file_manager();
         }
 
         // Separator between Share and More (`···`)
@@ -3886,7 +3827,6 @@ impl SnippingApp {
         let no_popover = self.top_popover == TopPopover::None
             && self.bottom_popover == BottomPopover::None
             && !self.open_modal
-            && !self.save_as_modal
             && !self.ruler_dragging
             && !input.key_space;
 
@@ -5040,130 +4980,6 @@ impl SnippingApp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_save_as_modal(
-        &mut self,
-        canvas: &mut SurfaceCanvas,
-        text: &mut TextEngine,
-        input: &InputState,
-        theme: &Theme,
-        bump: &Bump,
-        w: f32,
-        h: f32,
-    ) {
-        canvas.fill_rect(UiRect::new(0.0, 0.0, w, h), ColorRgba::rgba(0, 0, 0, 140));
-        let mr = UiRect::new((w - 420.0) * 0.5, (h - 210.0) * 0.5, 420.0, 210.0);
-        canvas.draw_drop_shadow(mr, 10.0, 14.0, 120);
-        RectWidget::rounded_bordered(mr, theme.bg_panel, theme.border, 10.0).draw(canvas, theme);
-
-        canvas.draw_text(
-            text,
-            "Guardar captura como...",
-            UiRect::new(mr.x + 16.0, mr.y + 12.0, 260.0, 22.0),
-            theme.text_primary,
-            15.0,
-        );
-        let inp_r = UiRect::new(mr.x + 16.0, mr.y + 46.0, mr.w - 32.0, 32.0);
-        let res = TextInputWidget {
-            rect: inp_r,
-            placeholder: "Nombre de archivo",
-            password_mode: false,
-            focused: true,
-        }
-        .show(canvas, text, input, theme, bump, &mut self.save_as_name);
-
-        let png_r = UiRect::new(mr.x + 16.0, mr.y + 92.0, 84.0, 30.0);
-        let jpg_r = UiRect::new(mr.x + 108.0, mr.y + 92.0, 84.0, 30.0);
-        if (ButtonWidget {
-            rect: png_r,
-            label: "PNG",
-            variant: if self.save_as_format == SaveFormat::Png {
-                ButtonVariant::Accent
-            } else {
-                ButtonVariant::Normal
-            },
-            focused: false,
-            disabled: false,
-        })
-        .show(canvas, text, input, theme)
-        .clicked
-        {
-            self.save_as_format = SaveFormat::Png;
-            self.save_as_est_bytes = self
-                .encode_composited_bytes(SaveFormat::Png)
-                .ok()
-                .map(|b| b.len());
-        }
-        if (ButtonWidget {
-            rect: jpg_r,
-            label: "JPG",
-            variant: if self.save_as_format == SaveFormat::Jpg {
-                ButtonVariant::Accent
-            } else {
-                ButtonVariant::Normal
-            },
-            focused: false,
-            disabled: false,
-        })
-        .show(canvas, text, input, theme)
-        .clicked
-        {
-            self.save_as_format = SaveFormat::Jpg;
-            self.save_as_est_bytes = self
-                .encode_composited_bytes(SaveFormat::Jpg)
-                .ok()
-                .map(|b| b.len());
-        }
-
-        let size_str = match self.save_as_est_bytes {
-            Some(b) if b >= 1024 * 1024 => CycleArena::alloc_fmt(
-                bump,
-                format_args!("Tamaño estimado: {:.2} MB", b as f32 / (1024.0 * 1024.0)),
-            ),
-            Some(b) => CycleArena::alloc_fmt(
-                bump,
-                format_args!("Tamaño estimado: {} KB", (b / 1024).max(1)),
-            ),
-            None => "Tamaño estimado: —",
-        };
-        canvas.draw_text(
-            text,
-            size_str,
-            UiRect::new(mr.x + 204.0, mr.y + 98.0, mr.w - 220.0, 18.0),
-            theme.text_secondary,
-            12.0,
-        );
-
-        let cancel_r = UiRect::new(mr.x + mr.w - 200.0, mr.y + mr.h - 46.0, 88.0, 32.0);
-        let save_r = UiRect::new(mr.x + mr.w - 104.0, mr.y + mr.h - 46.0, 88.0, 32.0);
-        if (ButtonWidget {
-            rect: cancel_r,
-            label: "Cancelar",
-            variant: ButtonVariant::Normal,
-            focused: false,
-            disabled: false,
-        })
-        .show(canvas, text, input, theme)
-        .clicked
-            || input.key_escape
-        {
-            self.save_as_modal = false;
-            return;
-        }
-        let save_clicked = (ButtonWidget {
-            rect: save_r,
-            label: "Guardar",
-            variant: ButtonVariant::Accent,
-            focused: false,
-            disabled: false,
-        })
-        .show(canvas, text, input, theme)
-        .clicked;
-        if save_clicked || res.submitted {
-            self.save_as_with_file_manager();
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn render_open_modal(
         &mut self,
         canvas: &mut SurfaceCanvas,
@@ -5826,6 +5642,21 @@ pub fn run_snipping_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_picker_encodes_the_selected_image_format() {
+        let mut snapshot = Pixmap::new(3, 2).unwrap();
+        snapshot.fill(tiny_skia::Color::from_rgba8(120, 60, 30, 255));
+        for (format, expected) in [
+            (SaveFormat::Png, image::ImageFormat::Png),
+            (SaveFormat::Jpg, image::ImageFormat::Jpeg),
+        ] {
+            let bytes = SnippingApp::encode_composited_bytes(&snapshot, format).unwrap();
+            assert_eq!(image::guess_format(&bytes).unwrap(), expected);
+            let decoded = image::load_from_memory(&bytes).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (3, 2));
+        }
+    }
 
     fn loaded_test_app(width: u32, height: u32) -> SnippingApp {
         let pm = Pixmap::new(width, height).unwrap();

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install per-user VirtualBox desktop overrides with the Qt XCB backend."""
+"""Install VirtualBox desktop overrides with a private D-Bus session and Qt XCB."""
 import os
 from pathlib import Path
 import re
@@ -27,6 +27,8 @@ for root in roots:
             match = re.match(r"^Exec\s*=\s*(.+)$", line)
             if match:
                 command = match[1]
+                # Normalize our own wrapper before reapplying it on upgrades.
+                command = re.sub(r"^dbus-run-session\s+--\s+", "", command)
                 # Remove an earlier backend assignment so the new value takes effect.
                 command = re.sub(
                     r"""(?<!\S)QT_QPA_PLATFORM=(?:"[^"]*"|'[^']*'|\S+)\s*""",
@@ -34,7 +36,7 @@ for root in roots:
                 ).strip()
                 if command.startswith("env "):
                     command = command[4:].lstrip()
-                line = "Exec=env QT_QPA_PLATFORM=xcb " + command
+                line = "Exec=dbus-run-session -- env QT_QPA_PLATFORM=xcb " + command
             lines.append(line)
         updated = "\n".join(lines) + "\n"
         if updated == original:
@@ -44,4 +46,4 @@ for root in roots:
             backup.mkdir(parents=True, exist_ok=True)
             (backup / source.name).write_text(destination.read_text())
         destination.write_text(updated)
-        print("VirtualBox configurado con Qt XCB en", destination)
+        print("VirtualBox configurado con sesión D-Bus propia y Qt XCB en", destination)

@@ -27,7 +27,7 @@ fi
 
 # Keep both Qt platform-theme plugins: the session config uses qt6ct:qt5ct.
 set -- build-essential pkg-config libxkbcommon-dev python3 python3-gi gir1.2-gtk-3.0 git \
-    dbus-user-session xwayland qt5ct qt6ct fonts-hack fontconfig \
+    dbus-user-session dbus-bin dbus-daemon xwayland qt5ct qt6ct fonts-hack fontconfig \
     xdg-utils desktop-file-utils libgtk-3-bin librsvg2-common \
     network-manager bluez udisks2 upower polkitd pkexec \
     pulseaudio-utils brightnessctl wl-clipboard grim

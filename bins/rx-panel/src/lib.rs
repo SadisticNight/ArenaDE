@@ -5,6 +5,7 @@
 mod catalogue;
 mod clock;
 mod context;
+mod desktops;
 mod net_menu;
 mod network;
 mod previews;
@@ -1508,6 +1509,7 @@ struct PanelLayerApp {
     desktop_tx: mpsc::Sender<usize>,
     current_desktop: usize,
     desktop_count: usize,
+    labwc_desktops: bool,
     desktop_ids: [InlineStr<64>; MAX_WINDOW_DESKTOPS],
     has_ext_workspace: bool,
     pending_workspace: Option<usize>,
@@ -1614,6 +1616,7 @@ impl PanelLayerApp {
             desktop_tx,
             current_desktop: 0,
             desktop_count: 4,
+            labwc_desktops: desktops::labwc_session(),
             desktop_ids: [InlineStr::new(); MAX_WINDOW_DESKTOPS],
             has_ext_workspace: false,
             pending_workspace: None,
@@ -1824,8 +1827,18 @@ impl PanelLayerApp {
         }
     }
 
+    fn request_desktop_creation(&self) {
+        let request = if self.labwc_desktops {
+            MAX_WINDOW_DESKTOPS + self.desktop_count + 1
+        } else {
+            CREATE_KWIN_DESKTOP
+        };
+        let _ = self.desktop_tx.send(request);
+    }
+
     fn desktop_flyout_tiles(&self) -> (usize, bool) {
-        let can_create = self.stats.kwin_overview && self.desktop_count < MAX_WINDOW_DESKTOPS;
+        let can_create = (self.stats.kwin_overview || self.labwc_desktops)
+            && self.desktop_count < MAX_WINDOW_DESKTOPS;
         (self.desktop_count + usize::from(can_create), can_create)
     }
 
@@ -3916,6 +3929,7 @@ impl LayerAppHandler for PanelLayerApp {
         let full = UiRect::new(0.0, 0.0, w, h);
         canvas.clear(ColorRgba::rgba(0, 0, 0, 0));
 
+        let desktop_tiles = self.desktop_flyout_tiles().0;
         match &mut self.popup_state {
             PanelPopupState::None => false,
             PanelPopupState::WidgetBoard => {
@@ -4352,8 +4366,8 @@ impl LayerAppHandler for PanelLayerApp {
                         TextAlign::Center,
                     );
                 }
-                let can_create =
-                    self.stats.kwin_overview && self.desktop_count < MAX_WINDOW_DESKTOPS;
+                let can_create = (self.stats.kwin_overview || self.labwc_desktops)
+                    && self.desktop_count < MAX_WINDOW_DESKTOPS;
                 let tiles = self.desktop_count + usize::from(can_create);
                 let tile_gap = 8.0;
                 let tile_w =
@@ -4455,7 +4469,7 @@ impl LayerAppHandler for PanelLayerApp {
                     }
                     if hovered && input.pointer_just_released {
                         if create {
-                            let _ = self.desktop_tx.send(CREATE_KWIN_DESKTOP);
+                            self.request_desktop_creation();
                         } else {
                             selected = Some(idx);
                         }
@@ -4479,8 +4493,8 @@ impl LayerAppHandler for PanelLayerApp {
                 }
                 RectWidget::rounded_bordered(full, theme.bg_panel, theme.border, 10.0)
                     .draw_surface(canvas, theme);
-                let can_create =
-                    self.stats.kwin_overview && self.desktop_count < MAX_WINDOW_DESKTOPS;
+                let can_create = (self.stats.kwin_overview || self.labwc_desktops)
+                    && self.desktop_count < MAX_WINDOW_DESKTOPS;
                 let tiles = self.desktop_count + usize::from(can_create);
                 let limit = (*limit).max(1);
                 let pages = tiles.div_ceil(limit).max(1);
@@ -4604,7 +4618,7 @@ impl LayerAppHandler for PanelLayerApp {
                     }
                     if hovered && input.pointer_just_released {
                         if create {
-                            let _ = self.desktop_tx.send(CREATE_KWIN_DESKTOP);
+                            self.request_desktop_creation();
                             return true;
                         }
                         selected = Some(idx);
@@ -5306,7 +5320,7 @@ impl LayerAppHandler for PanelLayerApp {
 
     fn on_workspace_state(&mut self, current: usize, count: usize) {
         self.has_ext_workspace = true;
-        self.desktop_count = count.clamp(1, 4);
+        self.desktop_count = count.clamp(1, MAX_WINDOW_DESKTOPS);
         self.current_desktop = current.min(self.desktop_count - 1);
         self.update_desktop_flyout_layout();
     }
@@ -6949,6 +6963,10 @@ fn sync_kwin_desktops(vdm: &zbus::blocking::Proxy<'_>) -> (Vec<String>, usize) {
 }
 
 fn run_kwin_pager_worker(desktop_rx: mpsc::Receiver<usize>, tx: mpsc::Sender<TrayWatcherEvent>) {
+    if desktops::labwc_session() {
+        desktops::run_labwc_worker(desktop_rx);
+        return;
+    }
     let conn = match zbus::blocking::Connection::session() {
         Ok(c) => c,
         Err(err) => {
@@ -8325,6 +8343,23 @@ mod tests {
         arena.scope(|b| app.frame(&mut canvas, &mut text, &InputState::new(), &theme, b));
         assert_eq!(app.task_rects_len, 1);
         assert_eq!(app.quicklaunch_len, 3);
+    }
+
+    #[test]
+    fn labwc_single_desktop_offers_creation_and_tracks_more_than_four() {
+        let (_tx, rx) = mpsc::channel();
+        let (d_tx, d_rx) = mpsc::channel();
+        let mut app = PanelLayerApp::with_pager(rx, d_tx);
+        app.labwc_desktops = true;
+        app.on_workspace_state(0, 1);
+        assert_eq!(app.desktop_flyout_tiles(), (2, true));
+        app.request_desktop_creation();
+        assert_eq!(d_rx.try_recv().unwrap(), MAX_WINDOW_DESKTOPS + 2);
+        app.on_workspace_state(4, 5);
+        assert_eq!(app.current_desktop, 4);
+        assert_eq!(app.desktop_count, 5);
+        app.on_workspace_state(7, MAX_WINDOW_DESKTOPS);
+        assert_eq!(app.desktop_flyout_tiles(), (MAX_WINDOW_DESKTOPS, false));
     }
 
     #[test]

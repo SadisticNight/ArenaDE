@@ -171,7 +171,7 @@ shutil.copy2(root / 'fixture-binary', root / 'target/release/arenade')
         self.run_install("--no-build", "--user-only")
         self.assertEqual(config.read_text(), '[session]\nwindow_manager = "labwc"\n')
 
-    def test_virtualbox_launcher_uses_xcb_and_is_idempotent(self):
+    def test_virtualbox_launcher_uses_private_dbus_xcb_and_is_idempotent(self):
         applications = self.home / ".local/share/applications"
         applications.mkdir(parents=True)
         launcher = applications / "virtualbox.desktop"
@@ -181,13 +181,32 @@ shutil.copy2(root / 'fixture-binary', root / 'target/release/arenade')
         launcher.write_text(original)
         self.run_install("--no-build", "--user-only")
         updated = launcher.read_text()
-        self.assertIn("Exec=env QT_QPA_PLATFORM=xcb VirtualBox %U", updated)
-        self.assertIn("Exec=env QT_QPA_PLATFORM=xcb VirtualBox --manager", updated)
+        self.assertIn("Exec=dbus-run-session -- env QT_QPA_PLATFORM=xcb VirtualBox %U", updated)
+        self.assertIn("Exec=dbus-run-session -- env QT_QPA_PLATFORM=xcb VirtualBox --manager", updated)
         self.assertNotIn("QT_QPA_PLATFORM=wayland", updated)
         backups = list((self.home / ".local/state/arenade/install-backups").glob("*/applications/virtualbox.desktop"))
         self.assertIn(original, [path.read_text() for path in backups])
         self.run_install("--no-build", "--user-only")
         self.assertEqual(launcher.read_text(), updated)
+
+    def test_virtualbox_system_launcher_preserves_arguments_and_other_apps(self):
+        system = self.base / "xdg/applications"
+        system.mkdir(parents=True)
+        self.env["XDG_DATA_DIRS"] = str(system.parent)
+        original = ('[Desktop Entry]\nName=VirtualBox\n'
+                    'Exec=VirtualBox --startvm "Test VM" %U\n')
+        (system / "org.virtualbox.VirtualBox.desktop").write_text(original)
+        for name in ("vmware", "proxmox"):
+            (system / f"{name}.desktop").write_text(
+                f"[Desktop Entry]\nName={name}\nExec={name} %U\n")
+        self.run_install("--no-build", "--user-only")
+        applications = self.home / ".local/share/applications"
+        self.assertIn(
+            'Exec=dbus-run-session -- env QT_QPA_PLATFORM=xcb VirtualBox --startvm "Test VM" %U',
+            (applications / "org.virtualbox.VirtualBox.desktop").read_text())
+        self.assertEqual((system / "org.virtualbox.VirtualBox.desktop").read_text(), original)
+        for name in ("vmware", "proxmox"):
+            self.assertFalse((applications / f"{name}.desktop").exists())
 
     def test_theme_failure_is_reported_and_stops_registration(self):
         self.env["MOCK_THEME_FAILURE"] = "1"

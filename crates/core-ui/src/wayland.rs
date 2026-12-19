@@ -5078,7 +5078,7 @@ impl<A: LayerAppHandler + 'static> Dispatch2<ExtWorkspaceManagerV1, LayerRunner<
                 }
             }
             ExtWorkspaceManagerEvent::Done => {
-                let count = state.ext_workspaces.len().clamp(1, 4);
+                let count = state.ext_workspaces.len().clamp(1, MAX_WINDOW_DESKTOPS);
                 let current = state
                     .ext_workspaces
                     .iter()

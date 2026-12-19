@@ -19,7 +19,8 @@ export GTK_USE_PORTAL=1
 export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=0
 
 # Guardar log de sesión en disco para diagnóstico en logins reales (LightDM/SDDM/greetd)
-if [ -z "${ARENADE_SMOKE_LOG:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+if [ "${ARENADE_DBUS_REEXEC:-}" != 1 ] &&
+   [ -z "${ARENADE_SMOKE_LOG:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
     STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/arenade"
     if mkdir -p "$STATE_DIR" 2>/dev/null; then
         SESSION_LOG="$STATE_DIR/session.log"
@@ -27,6 +28,40 @@ if [ -z "${ARENADE_SMOKE_LOG:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
         printf '[arenade-start] %s ARENADE_WM=%s\n' "$(date -Is 2>/dev/null || date)" "${ARENADE_WM:-auto}"
     fi
 fi
+
+# All applications must inherit a live session bus. An exported address (or an
+# existing socket) alone does not establish that the bus accepts connections.
+session_bus_responds() {
+    dbus-send --bus="$1" --type=method_call --print-reply \
+        --reply-timeout=2000 --dest=org.freedesktop.DBus \
+        /org/freedesktop/DBus org.freedesktop.DBus.GetId >/dev/null 2>&1
+}
+
+if ! command -v dbus-send >/dev/null 2>&1; then
+    echo "ArenaDE error: falta dbus-send; instala dbus-bin y dbus-user-session." >&2
+    exit 1
+fi
+if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] &&
+   session_bus_responds "$DBUS_SESSION_BUS_ADDRESS"; then
+    : # Preserve a working bus supplied by the login manager or parent session.
+elif [ -n "${XDG_RUNTIME_DIR:-}" ] &&
+     [ -S "$XDG_RUNTIME_DIR/bus" ] &&
+     session_bus_responds "unix:path=$XDG_RUNTIME_DIR/bus"; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+    unset DBUS_SESSION_BUS_PID DBUS_SESSION_BUS_WINDOWID DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE
+    echo "[arenade-start] D-Bus: usando el bus de usuario de XDG_RUNTIME_DIR." >&2
+else
+    if [ "${ARENADE_DBUS_REEXEC:-}" = 1 ] ||
+       ! command -v dbus-run-session >/dev/null 2>&1; then
+        echo "ArenaDE error: no hay un bus D-Bus de sesión accesible; revisa dbus-user-session y dbus-daemon." >&2
+        exit 1
+    fi
+    echo "[arenade-start] D-Bus: creando un bus para la sesión completa." >&2
+    unset DBUS_SESSION_BUS_ADDRESS DBUS_SESSION_BUS_PID DBUS_SESSION_BUS_WINDOWID
+    unset DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE
+    exec dbus-run-session -- env ARENADE_DBUS_REEXEC=1 "$0" "$@"
+fi
+unset ARENADE_DBUS_REEXEC
 
 # Cargar variables de sesión y apariencia desde Rust (ArenaConfig / rx-session)
 PRESET_ARENADE_WM="${ARENADE_WM:-}"
@@ -49,7 +84,8 @@ if command -v dbus-update-activation-environment >/dev/null 2>&1; then
         WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE \
         GIO_USE_VFS GVFS_DISABLE_FUSE NO_AT_BRIDGE GTK_USE_PORTAL \
         QT_LINUX_ACCESSIBILITY_ALWAYS_ON QT_QPA_PLATFORM ELECTRON_OZONE_PLATFORM_HINT \
-        QT_QPA_PLATFORMTHEME GTK_THEME XCURSOR_THEME XCURSOR_SIZE >/dev/null 2>&1 || true
+        QT_QPA_PLATFORMTHEME GTK_THEME XCURSOR_THEME XCURSOR_SIZE >/dev/null ||
+        echo "ArenaDE aviso: no se pudo actualizar el entorno de activación D-Bus." >&2
 fi
 if command -v systemctl >/dev/null 2>&1; then
     systemctl --user import-environment \

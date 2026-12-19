@@ -413,6 +413,7 @@ for root in roots:
             lines.append(f"Icon={icons / (name + '.png')}")
         (applications / source.name).write_text("\n".join(lines) + "\n")
 PYICONS
+# Apply the host-side VirtualBox clipboard workaround, including desktop actions.
 python3 "$ROOT_DIR/scripts/install-virtualbox-launcher.py" "$APP_DIR" "$BACKUP_DIR/applications"
 install -m644 "$ROOT_DIR/dist/rx-calc.desktop" "$APP_DIR/rx-calc.desktop"
 install -m644 "$ROOT_DIR/dist/rx-install.desktop" "$APP_DIR/rx-install.desktop"
