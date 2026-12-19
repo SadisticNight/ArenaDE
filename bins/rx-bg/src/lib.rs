@@ -1500,8 +1500,7 @@ impl LayerAppHandler for BgLayerApp {
                         }
                         10 => {
                             if let Some(icon) = self.icons.get(sid) {
-                                self.last_action =
-                                    Some(InlineStr::from_str_truncate("rx-sudo"));
+                                self.last_action = Some(InlineStr::from_str_truncate("rx-sudo"));
                                 if self.live_system {
                                     let mut cmd = core_ui::applet_command("rx-sudo");
                                     cmd.arg("--");

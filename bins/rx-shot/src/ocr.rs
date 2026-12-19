@@ -173,7 +173,8 @@ pub fn is_phone_token(s: &str) -> bool {
 }
 
 pub fn is_card_number(s: &str) -> bool {
-    let trimmed = s.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '.' | '"' | '\'' | '(' | ')'));
+    let trimmed =
+        s.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '.' | '"' | '\'' | '(' | ')'));
     if trimmed.is_empty() {
         return false;
     }

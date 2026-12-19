@@ -3427,6 +3427,9 @@ impl FmApp {
                 let ep = Path::new(entry.path.as_str());
                 if entry.is_dir {
                     self.navigate_to(ep);
+                } else if self.save_file_name.is_some() {
+                    self.save_file_name = Some(InlineStr::from_str_truncate(entry.name.as_str()));
+                    self.overwrite_target = None;
                 } else if self.pick_image_mode {
                     if crate::is_pickable_wallpaper_image(ep) {
                         if let Some(ref out) = self.picked_output {

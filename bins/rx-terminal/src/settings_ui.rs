@@ -24,15 +24,17 @@ pub(crate) enum SettingsSection {
 #[derive(Clone, Debug)]
 pub(crate) struct SettingsUiState {
     pub draft: WtSettings,
+    pub fonts: Vec<InlineStr<128>>,
     pub section: SettingsSection,
     pub dirty: bool,
     pub scroll_y: f32,
 }
 
 impl SettingsUiState {
-    pub fn from_settings(settings: &WtSettings) -> Self {
+    pub fn from_settings(settings: &WtSettings, terminal_text: &TextEngine) -> Self {
         Self {
             draft: settings.clone(),
+            fonts: terminal_text.monospace_families(),
             section: SettingsSection::Startup,
             dirty: false,
             scroll_y: 0.0,
@@ -509,6 +511,108 @@ pub(crate) fn draw_settings_tab(
             }
         }
         SettingsSection::Appearance => {
+            let lang_lbl = match state.draft.language {
+                Language::Es => "Español",
+                Language::En => "English",
+                Language::Ia => "Interlingua",
+                Language::Eo => "Esperanto",
+            };
+            if draw_cycle_card(
+                canvas,
+                text,
+                palette,
+                UiRect::new(bx, cy, body_w, 58.0),
+                if es { "Idioma" } else { "Language" },
+                if es {
+                    "Idioma de la interfaz"
+                } else {
+                    "UI display language"
+                },
+                lang_lbl,
+                input,
+                clicked,
+                clip_top,
+                clip_bot,
+            ) {
+                state.draft.language = match state.draft.language {
+                    Language::Es => Language::En,
+                    Language::En => Language::Ia,
+                    Language::Ia => Language::Eo,
+                    Language::Eo => Language::Es,
+                };
+                state.dirty = true;
+            }
+            cy += 66.0;
+            let previous = state.draft.defaults.clone();
+            draw_font_appearance(
+                canvas,
+                text,
+                palette,
+                &mut state.draft.defaults,
+                &state.fonts,
+                bx,
+                &mut cy,
+                body_w,
+                clip_top,
+                clip_bot,
+                input,
+                clicked,
+                es,
+                &mut state.dirty,
+            );
+            for profile in &mut state.draft.profiles {
+                if profile.font_face == previous.font_face {
+                    profile.font_face = state.draft.defaults.font_face;
+                }
+                if profile.font_size == previous.font_size {
+                    profile.font_size = state.draft.defaults.font_size;
+                }
+                if profile.opacity == previous.opacity {
+                    profile.opacity = state.draft.defaults.opacity;
+                }
+            }
+            let mut step_label = InlineStr::<16>::new();
+            {
+                use std::fmt::Write as _;
+                let _ = write!(step_label, "{} pt", state.draft.font_size_step);
+            }
+            if let Some(delta) = draw_stepper_card(
+                canvas,
+                text,
+                palette,
+                UiRect::new(bx, cy, body_w, 58.0),
+                if es { "Paso del zoom" } else { "Zoom step" },
+                "Ctrl++ / Ctrl+- / Ctrl+KP_Add / Ctrl+KP_Subtract",
+                step_label.as_str(),
+                input,
+                clicked,
+                clip_top,
+                clip_bot,
+            ) {
+                state.draft.font_size_step =
+                    (i16::from(state.draft.font_size_step) + i16::from(delta)).clamp(1, 8) as u8;
+                state.dirty = true;
+            }
+            cy += 66.0;
+            // ArenaDE's native terminal always uses Wayland frame callbacks.
+            let backend = UiRect::new(bx, cy, body_w, 48.0);
+            if backend.y >= clip_top && backend.bottom() <= clip_bot {
+                draw_clipped(
+                    canvas,
+                    text,
+                    if es {
+                        "Servidor: Wayland (auto) · Sincronización: compositor"
+                    } else {
+                        "Display: Wayland (auto) · Frame sync: compositor"
+                    },
+                    backend,
+                    palette.text_secondary,
+                    12.0,
+                    17.0,
+                    TextAlign::Left,
+                );
+            }
+            cy += 56.0;
             let theme_lbl = match state.draft.theme {
                 AppTheme::Dark => {
                     if es {
@@ -610,39 +714,6 @@ pub(crate) fn draw_settings_tab(
                     TabWidthMode::Equal => TabWidthMode::TitleLength,
                     TabWidthMode::TitleLength => TabWidthMode::Compact,
                     TabWidthMode::Compact => TabWidthMode::Equal,
-                };
-                state.dirty = true;
-            }
-            cy += 66.0;
-
-            let lang_lbl = match state.draft.language {
-                Language::Es => "Español",
-                Language::En => "English",
-                Language::Ia => "Interlingua",
-                Language::Eo => "Esperanto",
-            };
-            if draw_cycle_card(
-                canvas,
-                text,
-                palette,
-                UiRect::new(bx, cy, body_w, 58.0),
-                if es { "Idioma" } else { "Language" },
-                if es {
-                    "Idioma de la interfaz"
-                } else {
-                    "UI display language"
-                },
-                lang_lbl,
-                input,
-                clicked,
-                clip_top,
-                clip_bot,
-            ) {
-                state.draft.language = match state.draft.language {
-                    Language::Es => Language::En,
-                    Language::En => Language::Ia,
-                    Language::Ia => Language::Eo,
-                    Language::Eo => Language::Es,
                 };
                 state.dirty = true;
             }
@@ -791,13 +862,15 @@ pub(crate) fn draw_settings_tab(
             }
         }
         SettingsSection::ProfileDefaults => {
-            let schemes: Vec<InlineStr<64>> = state.draft.schemes.iter().map(|s| s.name).collect();
+            let previous_font = state.draft.defaults.font_face;
+            let schemes = &state.draft.schemes;
             draw_profile_editor(
                 canvas,
                 text,
                 palette,
                 &mut state.draft.defaults,
-                &schemes,
+                schemes,
+                &state.fonts,
                 bx,
                 cy,
                 body_w,
@@ -808,16 +881,24 @@ pub(crate) fn draw_settings_tab(
                 es,
                 &mut state.dirty,
             );
+            if state.draft.defaults.font_face != previous_font {
+                for profile in &mut state.draft.profiles {
+                    if profile.font_face == previous_font {
+                        profile.font_face = state.draft.defaults.font_face;
+                    }
+                }
+            }
         }
         SettingsSection::Profile(idx) => {
-            let schemes: Vec<InlineStr<64>> = state.draft.schemes.iter().map(|s| s.name).collect();
+            let schemes = &state.draft.schemes;
             if let Some(prof) = state.draft.profiles.get_mut(idx) {
                 draw_profile_editor(
                     canvas,
                     text,
                     palette,
                     prof,
-                    &schemes,
+                    schemes,
+                    &state.fonts,
                     bx,
                     cy,
                     body_w,
@@ -923,12 +1004,117 @@ pub(crate) fn draw_settings_tab(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_font_appearance(
+    canvas: &mut SurfaceCanvas,
+    text: &mut TextEngine,
+    palette: &WtPalette,
+    prof: &mut Profile,
+    fonts: &[InlineStr<128>],
+    bx: f32,
+    cy: &mut f32,
+    body_w: f32,
+    clip_top: f32,
+    clip_bot: f32,
+    input: &InputState,
+    clicked: bool,
+    es: bool,
+    dirty: &mut bool,
+) {
+    let mut y = *cy;
+    if draw_cycle_card(
+        canvas,
+        text,
+        palette,
+        UiRect::new(bx, y, body_w, 58.0),
+        if es {
+            "Familia de fuente"
+        } else {
+            "Font family"
+        },
+        if es {
+            "Pulsa para elegir otra fuente instalada"
+        } else {
+            "Click to choose another installed font"
+        },
+        prof.font_face.as_str(),
+        input,
+        clicked,
+        clip_top,
+        clip_bot,
+    ) && !fonts.is_empty()
+    {
+        let next = fonts
+            .iter()
+            .position(|name| name.as_str() == prof.font_face.as_str())
+            .map_or(0, |index| (index + 1) % fonts.len());
+        prof.font_face = fonts[next];
+        *dirty = true;
+    }
+    y += 66.0;
+
+    let mut sz_lbl = InlineStr::<16>::new();
+    {
+        use std::fmt::Write as _;
+        let _ = write!(sz_lbl, "{} pt", prof.font_size);
+    }
+    if let Some(delta) = draw_stepper_card(
+        canvas,
+        text,
+        palette,
+        UiRect::new(bx, y, body_w, 58.0),
+        if es { "Tamaño de fuente" } else { "Font size" },
+        prof.font_face.as_str(),
+        sz_lbl.as_str(),
+        input,
+        clicked,
+        clip_top,
+        clip_bot,
+    ) {
+        prof.font_size = (i16::from(prof.font_size) + i16::from(delta)).clamp(8, 32) as u8;
+        *dirty = true;
+    }
+    y += 66.0;
+
+    let mut opacity = InlineStr::<16>::new();
+    {
+        use std::fmt::Write as _;
+        let _ = write!(opacity, "{}%", prof.opacity);
+    }
+    if let Some(delta) = draw_stepper_card(
+        canvas,
+        text,
+        palette,
+        UiRect::new(bx, y, body_w, 58.0),
+        if es {
+            "Transparencia del fondo"
+        } else {
+            "Background opacity"
+        },
+        if es {
+            "Opacidad (20%..100%)"
+        } else {
+            "Opacity (20%..100%)"
+        },
+        opacity.as_str(),
+        input,
+        clicked,
+        clip_top,
+        clip_bot,
+    ) {
+        prof.opacity = (i16::from(prof.opacity) + i16::from(delta) * 5).clamp(20, 100) as u8;
+        *dirty = true;
+    }
+    *cy = y + 66.0;
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_profile_editor(
     canvas: &mut SurfaceCanvas,
     text: &mut TextEngine,
     palette: &WtPalette,
     prof: &mut Profile,
-    schemes: &[InlineStr<64>],
+    schemes: &[super::settings::ColorScheme],
+    fonts: &[InlineStr<128>],
     bx: f32,
     mut cy: f32,
     body_w: f32,
@@ -994,9 +1180,44 @@ fn draw_profile_editor(
     {
         let cur = schemes
             .iter()
-            .position(|s| s.as_str().eq_ignore_ascii_case(prof.color_scheme.as_str()))
+            .position(|s| {
+                s.name
+                    .as_str()
+                    .eq_ignore_ascii_case(prof.color_scheme.as_str())
+            })
             .unwrap_or(0);
-        prof.color_scheme = schemes[(cur + 1) % schemes.len()];
+        prof.color_scheme = schemes[(cur + 1) % schemes.len()].name;
+        *dirty = true;
+    }
+    cy += 66.0;
+
+    if draw_cycle_card(
+        canvas,
+        text,
+        palette,
+        UiRect::new(bx, cy, body_w, 58.0),
+        if es {
+            "Familia de fuente"
+        } else {
+            "Font family"
+        },
+        if es {
+            "Pulsa para elegir otra fuente instalada"
+        } else {
+            "Click to choose another installed font"
+        },
+        prof.font_face.as_str(),
+        input,
+        clicked,
+        clip_top,
+        clip_bot,
+    ) && !fonts.is_empty()
+    {
+        let next = fonts
+            .iter()
+            .position(|name| name.as_str() == prof.font_face.as_str())
+            .map_or(0, |index| (index + 1) % fonts.len());
+        prof.font_face = fonts[next];
         *dirty = true;
     }
     cy += 66.0;
@@ -1431,4 +1652,45 @@ pub(crate) fn draw_about_dialog(
     );
     input.pointer_just_released
         && (ok_hov || !dlg.contains(input.pointer_pos.0, input.pointer_pos.1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_selector_updates_inherited_profiles_and_roundtrips() {
+        let mut text = TextEngine::new();
+        let settings = WtSettings::default();
+        let mut state = SettingsUiState::from_settings(&settings, &text);
+        state.section = SettingsSection::ProfileDefaults;
+        state.fonts = vec![InlineStr::from_str_truncate("DejaVu Sans Mono")];
+        state.draft.profiles[0].font_face = InlineStr::from_str_truncate("Custom Mono");
+        let input = InputState {
+            pointer_pos: (900.0, 220.0),
+            pointer_just_released: true,
+            ..InputState::new()
+        };
+        let mut canvas = SurfaceCanvas::new(1100, 800).unwrap();
+        let palette = WtPalette::new(true);
+        draw_settings_tab(
+            &mut canvas,
+            &mut text,
+            &palette,
+            &mut state,
+            UiRect::new(0.0, 0.0, 1100.0, 800.0),
+            &input,
+            Language::Es,
+            false,
+        );
+        assert!(state.dirty);
+        assert_eq!(state.draft.defaults.font_face.as_str(), "DejaVu Sans Mono");
+        assert_eq!(state.draft.profiles[0].font_face.as_str(), "Custom Mono");
+        for profile in state.draft.profiles.iter().skip(1) {
+            assert_eq!(profile.font_face.as_str(), "DejaVu Sans Mono");
+        }
+        let restored = WtSettings::from_json_str(&state.draft.to_json_string()).unwrap();
+        assert_eq!(restored.defaults.font_face, state.draft.defaults.font_face);
+        assert_eq!(restored.profiles, state.draft.profiles);
+    }
 }

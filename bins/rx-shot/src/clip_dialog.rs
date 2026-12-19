@@ -47,7 +47,12 @@ fn derived_path(src: &Path, suffix: &str, ext: &str) -> PathBuf {
     dir.join(format!("{stem}{suffix}.{ext}"))
 }
 
-fn run_ffmpeg(args: &[&str], input: &Path, output: &Path, extra_after_in: &[&str]) -> Result<u64, String> {
+fn run_ffmpeg(
+    args: &[&str],
+    input: &Path,
+    output: &Path,
+    extra_after_in: &[&str],
+) -> Result<u64, String> {
     let mut cmd = Command::new("ffmpeg");
     cmd.arg("-y").args(["-hide_banner", "-loglevel", "error"]);
     cmd.args(args);
@@ -197,11 +202,7 @@ impl XdgAppHandler for ClipDialog {
         let mb = self.file_bytes as f32 / (1024.0 * 1024.0);
         let meta = CycleArena::alloc_fmt(
             bump,
-            format_args!(
-                "{fname} • {:02}:{:02} • {mb:.2} MB",
-                dur_s / 60,
-                dur_s % 60
-            ),
+            format_args!("{fname} • {:02}:{:02} • {mb:.2} MB", dur_s / 60, dur_s % 60),
         );
         canvas.draw_text(
             text,
@@ -224,7 +225,13 @@ impl XdgAppHandler for ClipDialog {
             0.0,
             (self.duration - 0.5).max(0.5),
         )
-        .show(canvas, input, theme, &mut self.trim_start, &mut self.slider_drag);
+        .show(
+            canvas,
+            input,
+            theme,
+            &mut self.trim_start,
+            &mut self.slider_drag,
+        );
         if self.trim_end < self.trim_start + 0.5 {
             self.trim_end = (self.trim_start + 0.5).min(self.duration);
         }
@@ -242,7 +249,13 @@ impl XdgAppHandler for ClipDialog {
             0.5,
             self.duration.max(1.0),
         )
-        .show(canvas, input, theme, &mut self.trim_end, &mut self.slider_drag);
+        .show(
+            canvas,
+            input,
+            theme,
+            &mut self.trim_end,
+            &mut self.slider_drag,
+        );
         if self.trim_end < self.trim_start + 0.5 {
             self.trim_start = (self.trim_end - 0.5).max(0.0);
         }

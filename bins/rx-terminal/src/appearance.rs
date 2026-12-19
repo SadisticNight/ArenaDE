@@ -166,7 +166,7 @@ impl Appearance {
         result.language = settings.language;
         result.font_family = InlineStr::from_str_truncate(profile.font_face.as_str());
         result.font_size = font_size_override.unwrap_or(profile.font_size).clamp(8, 32);
-        result.font_size_step = 1;
+        result.font_size_step = settings.font_size_step;
         result.fira_code = settings.fira_code_ligatures;
         result.background_opacity = (f32::from(profile.opacity) / 100.0).clamp(0.20, 1.0);
         result.cursor_shape = profile.cursor_shape;

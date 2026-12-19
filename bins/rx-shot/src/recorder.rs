@@ -613,7 +613,9 @@ impl LayerAppHandler for RecorderApp {
                     self.stop_recording(true);
                     return false;
                 }
-            } else if matches!(self.state, RecState::Recording | RecState::Paused) && pause_r.contains(px, py) {
+            } else if matches!(self.state, RecState::Recording | RecState::Paused)
+                && pause_r.contains(px, py)
+            {
                 let outcome = if self.state == RecState::Recording {
                     self.finish_segment()
                 } else {

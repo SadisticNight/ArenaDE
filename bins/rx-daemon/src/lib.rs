@@ -342,9 +342,7 @@ pub fn run_main() {
     }
 }
 
-fn acquire_sleep_inhibitor(
-    manager: &zbus::blocking::Proxy<'_>,
-) -> Option<zbus::zvariant::OwnedFd> {
+fn acquire_sleep_inhibitor(manager: &zbus::blocking::Proxy<'_>) -> Option<zbus::zvariant::OwnedFd> {
     manager
         .call(
             "Inhibit",

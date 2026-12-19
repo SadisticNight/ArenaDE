@@ -473,12 +473,7 @@ impl QuickSettings {
             cx += kw + 4.0;
         }
     }
-    fn draw_toggle_pill(
-        canvas: &mut SurfaceCanvas,
-        theme: &Theme,
-        toggle: UiRect,
-        enabled: bool,
-    ) {
+    fn draw_toggle_pill(canvas: &mut SurfaceCanvas, theme: &Theme, toggle: UiRect, enabled: bool) {
         canvas.fill_rounded_rect(
             toggle,
             toggle.h * 0.5,
@@ -767,11 +762,7 @@ impl QuickSettings {
                     UiRect::new(right_r.x + (right_r.w - 16.0) * 0.5, y + 16.0, 16.0, 16.0),
                 );
                 if self.hit(right_r, input, i * 2 + 1) {
-                    self.navigate(if i == 0 {
-                        Page::Wifi
-                    } else {
-                        Page::Bluetooth
-                    });
+                    self.navigate(if i == 0 { Page::Wifi } else { Page::Bluetooth });
                 } else if self.hit(left_r, input, i * 2) {
                     if i == 0 {
                         self.snapshot.wifi = !self.snapshot.wifi;
@@ -1133,7 +1124,10 @@ impl QuickSettings {
                     }
                     list_y += 96.0;
                 }
-                let others = self.snapshot.network_len.saturating_sub(usize::from(active_idx.is_some()));
+                let others = self
+                    .snapshot
+                    .network_len
+                    .saturating_sub(usize::from(active_idx.is_some()));
                 let visible_count = if active_idx.is_some() { 4 } else { 5 };
                 if input.scroll_delta_y != 0.0 {
                     self.offset = if input.scroll_delta_y > 0.0 {
@@ -1526,18 +1520,20 @@ impl QuickSettings {
                     18.0,
                     TextAlign::Left,
                 );
-                if self.hit(hint, input, 2) || self.button(
-                    canvas,
-                    text,
-                    cache,
-                    input,
-                    theme,
-                    UiRect::new(20.0, 160.0, w - 40.0, 44.0),
-                    "Buscar pantallas",
-                    9,
-                    false,
-                    3,
-                ) {
+                if self.hit(hint, input, 2)
+                    || self.button(
+                        canvas,
+                        text,
+                        cache,
+                        input,
+                        theme,
+                        UiRect::new(20.0, 160.0, w - 40.0, 44.0),
+                        "Buscar pantallas",
+                        9,
+                        false,
+                        3,
+                    )
+                {
                     self.send(Action::Cast);
                 }
             }
@@ -1642,8 +1638,8 @@ fn read_snapshot(backend: &WorkerBackend) -> Snapshot {
         ..Snapshot::default()
     };
     if s.wifi {
-        let saved_conns = output("nmcli", &["-t", "-f", "NAME", "connection", "show"])
-            .unwrap_or_default();
+        let saved_conns =
+            output("nmcli", &["-t", "-f", "NAME", "connection", "show"]).unwrap_or_default();
         if let Some(raw) = output(
             "nmcli",
             &[
@@ -1740,8 +1736,8 @@ fn read_snapshot(backend: &WorkerBackend) -> Snapshot {
     s.access[3] = default.trim() == "arenade_mono";
     s.access[4] = output("pgrep", &["-x", "livecaptions"]).is_some();
     s.access[5] = backend.sticky_keys;
-    s.spatial = default.trim() == "arenade_spatial"
-        || output("pgrep", &["-x", "easyeffects"]).is_some();
+    s.spatial =
+        default.trim() == "arenade_spatial" || output("pgrep", &["-x", "easyeffects"]).is_some();
     if let Some(raw) = output("pactl", &["list", "sinks"]) {
         for line in raw.lines() {
             let line = line.trim();
@@ -2278,7 +2274,10 @@ mod tests {
         ui.snapshot.volume = Some(56);
         ui.snapshot.battery = InlineStr::from_str_truncate("95%");
         ui.snapshot.network_len = 3;
-        for (i, name) in ["Red de ejemplo", "Invitados", "Oficina"].iter().enumerate() {
+        for (i, name) in ["Red de ejemplo", "Invitados", "Oficina"]
+            .iter()
+            .enumerate()
+        {
             ui.snapshot.networks[i] = Row {
                 id: InlineStr::from_str_truncate(name),
                 label: InlineStr::from_str_truncate(name),

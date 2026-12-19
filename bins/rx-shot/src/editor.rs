@@ -847,12 +847,13 @@ fn op_handles(op: &AnnotationOp) -> Option<((f32, f32), (f32, f32))> {
         | AnnotationOp::Mosaic { x0, y0, x1, y1, .. }
         | AnnotationOp::GaussianBlur { x0, y0, x1, y1, .. } => Some(((*x0, *y0), (*x1, *y1))),
         AnnotationOp::Sticker { cx, cy, radius, .. }
-        | AnnotationOp::StepBadge { cx, cy, radius, .. } => {
-            Some(((*cx - *radius, *cy - *radius), (*cx + *radius, *cy + *radius)))
-        }
-        AnnotationOp::Pen { .. } | AnnotationOp::Highlighter { .. } | AnnotationOp::Redact { .. } => {
-            None
-        }
+        | AnnotationOp::StepBadge { cx, cy, radius, .. } => Some((
+            (*cx - *radius, *cy - *radius),
+            (*cx + *radius, *cy + *radius),
+        )),
+        AnnotationOp::Pen { .. }
+        | AnnotationOp::Highlighter { .. }
+        | AnnotationOp::Redact { .. } => None,
     }
 }
 
@@ -1049,6 +1050,8 @@ pub struct SnippingApp {
     shape_drag: ShapeDrag,
     shape_drag_start: (f32, f32),
     shape_drag_orig: Option<AnnotationOp>,
+    save_picker_rx: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
+    save_picker_waker: Option<core_ui::WakeHandle>,
     save_as_modal: bool,
     save_as_format: SaveFormat,
     save_as_name: InlineStr<128>,
@@ -1153,6 +1156,8 @@ impl SnippingApp {
             shape_drag: ShapeDrag::None,
             shape_drag_start: (0.0, 0.0),
             shape_drag_orig: None,
+            save_picker_rx: None,
+            save_picker_waker: None,
             save_as_modal: false,
             save_as_format: SaveFormat::Png,
             save_as_name: InlineStr::new(),
@@ -1274,7 +1279,12 @@ impl SnippingApp {
             draw_fluent_icon(
                 canvas,
                 ic,
-                UiRect::new(r.x + (r.w - 14.0) * 0.5, r.y + (r.h - 14.0) * 0.5, 14.0, 14.0),
+                UiRect::new(
+                    r.x + (r.w - 14.0) * 0.5,
+                    r.y + (r.h - 14.0) * 0.5,
+                    14.0,
+                    14.0,
+                ),
                 fg,
                 theme.accent,
             );
@@ -1323,7 +1333,9 @@ impl SnippingApp {
                 },
             ),
             TopPopover::DelayMenu => UiRect::new(240.0, self.top_popover_y(), 196.0, 144.0),
-            TopPopover::Share => UiRect::new((w - 310.0).max(8.0), self.top_popover_y(), 300.0, 276.0),
+            TopPopover::Share => {
+                UiRect::new((w - 310.0).max(8.0), self.top_popover_y(), 300.0, 276.0)
+            }
             TopPopover::MoreMenu | TopPopover::ZoomSubmenu => {
                 UiRect::new((w - 286.0).max(8.0), self.top_popover_y(), 278.0, 280.0)
             }
@@ -1391,6 +1403,9 @@ impl SnippingApp {
     }
 
     fn request_action(&mut self, action: PendingAction) -> bool {
+        if self.save_picker_rx.is_some() {
+            return false;
+        }
         if self.settings.prompt_save_edited && self.image.as_ref().is_some_and(|img| img.dirty) {
             self.pending_action = Some(action);
             self.top_popover = TopPopover::None;
@@ -1589,6 +1604,70 @@ impl SnippingApp {
         self.bottom_popover = BottomPopover::None;
     }
 
+    fn save_as_with_file_manager(&mut self) {
+        if self.save_picker_rx.is_some() {
+            return;
+        }
+        if self.needs_recomposite {
+            self.recomposite();
+        }
+        let bytes = match self.encode_composited_bytes(self.save_as_format) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.set_status(&error);
+                return;
+            }
+        };
+        let ext = match self.save_as_format {
+            SaveFormat::Png => "png",
+            SaveFormat::Jpg => "jpg",
+        };
+        let raw = self.save_as_name.as_str().trim();
+        let stem = if raw.is_empty() { "Captura" } else { raw };
+        let filename = format!("{}.{ext}", stem.trim_end_matches(".png").trim_end_matches(".jpg"));
+        let directory = self.settings.screenshots_dir.clone();
+        let waker = self.save_picker_waker.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.save_picker_rx = Some(rx);
+        self.save_as_modal = false;
+        self.set_status("Elige dónde guardar la captura en el explorador");
+        std::thread::spawn(move || {
+            let result = (|| -> Result<Option<PathBuf>, String> {
+                std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+                let output = core_ui::applet_command("rx-fm")
+                    .arg("--save-file")
+                    .arg(&filename)
+                    .arg(&directory)
+                    .stdin(Stdio::null())
+                    .output()
+                    .map_err(|error| format!("No se pudo abrir rx-fm: {error}"))?;
+                if !output.status.success() {
+                    return Err("El explorador no pudo completar Guardar como".into());
+                }
+                let selected = std::str::from_utf8(&output.stdout)
+                    .map_err(|error| error.to_string())?.trim_end_matches(['\r', '\n']);
+                if selected.is_empty() {
+                    return Ok(None);
+                }
+                let target = PathBuf::from(selected);
+                if !target.is_absolute() {
+                    return Err("El explorador devolvió una ruta no absoluta".into());
+                }
+                if !target.extension().and_then(|value| value.to_str())
+                    .is_some_and(|value| value.eq_ignore_ascii_case(ext)
+                        || (ext == "jpg" && value.eq_ignore_ascii_case("jpeg"))) {
+                    return Err(format!("Conserva la extensión .{ext} del formato elegido"));
+                }
+                std::fs::write(&target, bytes).map_err(|error| format!("Error al guardar: {error}"))?;
+                Ok(Some(target))
+            })();
+            let _ = tx.send(result);
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+    }
+
     fn export_for_sharing(&mut self) -> Result<PathBuf, String> {
         if self.needs_recomposite {
             self.recomposite();
@@ -1686,7 +1765,8 @@ impl SnippingApp {
                     self.redo_stack
                         .push(HistoryEntry::ReplaceOp { index, prev: cur });
                 } else {
-                    self.redo_stack.push(HistoryEntry::ReplaceOp { index, prev });
+                    self.redo_stack
+                        .push(HistoryEntry::ReplaceOp { index, prev });
                 }
             }
             HistoryEntry::ClearAll(prev_ops) => {
@@ -1741,7 +1821,8 @@ impl SnippingApp {
                     self.undo_stack
                         .push(HistoryEntry::ReplaceOp { index, prev: cur });
                 } else {
-                    self.undo_stack.push(HistoryEntry::ReplaceOp { index, prev });
+                    self.undo_stack
+                        .push(HistoryEntry::ReplaceOp { index, prev });
                 }
             }
             HistoryEntry::ClearAll(next_ops) => {
@@ -2163,6 +2244,34 @@ impl SnippingApp {
 }
 
 impl XdgAppHandler for SnippingApp {
+    fn set_waker(&mut self, waker: core_ui::WakeHandle) {
+        self.save_picker_waker = Some(waker);
+    }
+
+    fn poll_background(&mut self) -> bool {
+        let Some(rx) = self.save_picker_rx.as_ref() else {
+            return false;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("El selector se cerró sin responder".into()),
+        };
+        self.save_picker_rx = None;
+        match result {
+            Ok(Some(path)) => {
+                if let Some(image) = self.image.as_mut() {
+                    image.path = path;
+                    image.dirty = false;
+                }
+                self.set_status("Captura guardada");
+            }
+            Ok(None) => self.set_status("Guardado cancelado"),
+            Err(error) => self.set_status(&error),
+        }
+        true
+    }
+
     fn frame(
         &mut self,
         canvas: &mut SurfaceCanvas,
@@ -2171,6 +2280,8 @@ impl XdgAppHandler for SnippingApp {
         base_theme: &Theme,
         bump: &Bump,
     ) -> bool {
+        let picker_input = InputState::new();
+        let input = if self.save_picker_rx.is_some() { &picker_input } else { input };
         let theme = resolve_theme(base_theme, self.settings.theme_pref);
         let w = canvas.width() as f32;
         let h = canvas.height() as f32;
@@ -2225,7 +2336,7 @@ impl XdgAppHandler for SnippingApp {
             }
         }
 
-        let shortcut = if self.open_modal || self.pending_action.is_some() {
+        let shortcut = if self.open_modal || self.save_as_modal || self.pending_action.is_some() {
             ""
         } else {
             input.captured_shortcut.as_str()
@@ -2290,8 +2401,10 @@ impl XdgAppHandler for SnippingApp {
             if let Some(idx) = self.selected_op.take() {
                 if idx < self.ops.len() {
                     let removed = self.ops.remove(idx);
-                    self.undo_stack
-                        .push(HistoryEntry::EraseOp { index: idx, op: removed });
+                    self.undo_stack.push(HistoryEntry::EraseOp {
+                        index: idx,
+                        op: removed,
+                    });
                     self.redo_stack.clear();
                     self.needs_recomposite = true;
                     if let Some(img) = self.image.as_mut() {
@@ -2847,7 +2960,17 @@ impl SnippingApp {
         let share_r = UiRect::new(more_r.x - 42.0, y, 32.0, bh);
         let copy_r = UiRect::new(share_r.x - 36.0, y, 32.0, bh);
         let save_r = UiRect::new(copy_r.x - 36.0, y, 32.0, bh);
-        let paint_r = UiRect::new(save_r.x - 118.0, y, 110.0, bh);
+        let save_as_r = UiRect::new(save_r.x - 126.0, y, 120.0, bh);
+        let paint_r = UiRect::new(save_as_r.x - 118.0, y, 110.0, bh);
+
+        if has_image && save_as_r.contains(px, py) {
+            canvas.fill_rounded_rect(save_as_r, 6.0, theme.bg_hover);
+        }
+        draw_icon(canvas, ShotIcon::Save, UiRect::new(save_as_r.x + 2.0, y + 3.0, 24.0, 24.0), right_fg, theme.accent);
+        canvas.draw_text(text, "Guardar como…", UiRect::new(save_as_r.x + 28.0, y + 7.0, 92.0, 18.0), right_fg, 12.0);
+        if has_image && save_as_r.contains(px, py) && input.pointer_just_released {
+            self.open_save_as_modal();
+        }
 
         // Separator between Share and More (`···`)
         canvas.fill_rect(
@@ -3768,11 +3891,9 @@ impl SnippingApp {
                     }
                 }
                 if !handled_shape_drag {
-                    if let Some(hit_idx) = self
-                        .ops
-                        .iter()
-                        .rposition(|op| is_editable_shape(op) && op_hits_point(op, ix, iy, 8.0 / scale))
-                    {
+                    if let Some(hit_idx) = self.ops.iter().rposition(|op| {
+                        is_editable_shape(op) && op_hits_point(op, ix, iy, 8.0 / scale)
+                    }) {
                         self.selected_op = Some(hit_idx);
                         self.shape_drag = ShapeDrag::Move;
                         self.shape_drag_start = (ix, iy);
@@ -3788,123 +3909,123 @@ impl SnippingApp {
             if !handled_shape_drag {
                 match self.active_tool {
                     ActiveTool::None => {}
-                ActiveTool::Eraser => {
-                    self.erasing = true;
-                    if let Some(idx) = self
-                        .ops
-                        .iter()
-                        .rposition(|op| op_hits_point(op, ix, iy, 10.0 / scale))
-                    {
-                        if let Some(img) = self.image.as_mut() {
-                            img.dirty = true;
-                        }
-                        let removed = self.ops.remove(idx);
-                        self.undo_stack.push(HistoryEntry::EraseOp {
-                            index: idx,
-                            op: removed,
-                        });
-                        self.redo_stack.clear();
-                        self.needs_recomposite = true;
-                        self.auto_copy_if_enabled();
-                    }
-                }
-                ActiveTool::Pen => {
-                    self.drawing = true;
-                    self.active_op = Some(AnnotationOp::Pen {
-                        points: vec![(ix, iy)],
-                        color: self.current_pen_color(),
-                        width: self.pen_width,
-                    });
-                    self.needs_recomposite = true;
-                }
-                ActiveTool::Highlighter => {
-                    self.drawing = true;
-                    self.active_op = Some(AnnotationOp::Highlighter {
-                        points: vec![(ix, iy)],
-                        color: self.current_hl_color(),
-                        width: self.hl_width,
-                    });
-                    self.needs_recomposite = true;
-                }
-                ActiveTool::Shapes => {
-                    self.drawing = true;
-                    if let Some(sk) = self.active_sticker {
-                        self.active_op = Some(AnnotationOp::Sticker {
-                            kind: sk,
-                            cx: ix,
-                            cy: iy,
-                            radius: 24.0,
-                        });
-                    } else {
-                        let fill = self.current_shape_fill();
-                        let stroke = self.current_shape_stroke();
-                        let stroke_col = stroke.unwrap_or_else(|| self.current_pen_color());
-                        let sw = self.shape_stroke_width;
-                        self.active_op = Some(match self.shape_kind {
-                            ShapeKind::Rect => AnnotationOp::Rect {
-                                x0: ix,
-                                y0: iy,
-                                x1: ix,
-                                y1: iy,
-                                fill,
-                                stroke,
-                                width: sw,
-                            },
-                            ShapeKind::Ellipse => AnnotationOp::Ellipse {
-                                x0: ix,
-                                y0: iy,
-                                x1: ix,
-                                y1: iy,
-                                fill,
-                                stroke,
-                                width: sw,
-                            },
-                            ShapeKind::Line => AnnotationOp::Line {
-                                x0: ix,
-                                y0: iy,
-                                x1: ix,
-                                y1: iy,
-                                color: stroke_col,
-                                width: sw,
-                            },
-                            ShapeKind::Arrow => AnnotationOp::Arrow {
-                                x0: ix,
-                                y0: iy,
-                                x1: ix,
-                                y1: iy,
-                                color: stroke_col,
-                                width: sw,
-                            },
-                            ShapeKind::Mosaic => AnnotationOp::Mosaic {
-                                x0: ix,
-                                y0: iy,
-                                x1: ix,
-                                y1: iy,
-                                block: 14,
-                            },
-                            ShapeKind::GaussianBlur => AnnotationOp::GaussianBlur {
-                                x0: ix,
-                                y0: iy,
-                                x1: ix,
-                                y1: iy,
-                                radius: 8,
-                            },
-                            ShapeKind::StepBadge => {
-                                let num = self.next_step_num;
-                                self.next_step_num = (self.next_step_num + 1).min(99);
-                                AnnotationOp::StepBadge {
-                                    cx: ix,
-                                    cy: iy,
-                                    radius: 16.0,
-                                    number: num,
-                                    color: self.current_pen_color(),
-                                }
+                    ActiveTool::Eraser => {
+                        self.erasing = true;
+                        if let Some(idx) = self
+                            .ops
+                            .iter()
+                            .rposition(|op| op_hits_point(op, ix, iy, 10.0 / scale))
+                        {
+                            if let Some(img) = self.image.as_mut() {
+                                img.dirty = true;
                             }
-                        });
+                            let removed = self.ops.remove(idx);
+                            self.undo_stack.push(HistoryEntry::EraseOp {
+                                index: idx,
+                                op: removed,
+                            });
+                            self.redo_stack.clear();
+                            self.needs_recomposite = true;
+                            self.auto_copy_if_enabled();
+                        }
                     }
-                    self.needs_recomposite = true;
+                    ActiveTool::Pen => {
+                        self.drawing = true;
+                        self.active_op = Some(AnnotationOp::Pen {
+                            points: vec![(ix, iy)],
+                            color: self.current_pen_color(),
+                            width: self.pen_width,
+                        });
+                        self.needs_recomposite = true;
+                    }
+                    ActiveTool::Highlighter => {
+                        self.drawing = true;
+                        self.active_op = Some(AnnotationOp::Highlighter {
+                            points: vec![(ix, iy)],
+                            color: self.current_hl_color(),
+                            width: self.hl_width,
+                        });
+                        self.needs_recomposite = true;
+                    }
+                    ActiveTool::Shapes => {
+                        self.drawing = true;
+                        if let Some(sk) = self.active_sticker {
+                            self.active_op = Some(AnnotationOp::Sticker {
+                                kind: sk,
+                                cx: ix,
+                                cy: iy,
+                                radius: 24.0,
+                            });
+                        } else {
+                            let fill = self.current_shape_fill();
+                            let stroke = self.current_shape_stroke();
+                            let stroke_col = stroke.unwrap_or_else(|| self.current_pen_color());
+                            let sw = self.shape_stroke_width;
+                            self.active_op = Some(match self.shape_kind {
+                                ShapeKind::Rect => AnnotationOp::Rect {
+                                    x0: ix,
+                                    y0: iy,
+                                    x1: ix,
+                                    y1: iy,
+                                    fill,
+                                    stroke,
+                                    width: sw,
+                                },
+                                ShapeKind::Ellipse => AnnotationOp::Ellipse {
+                                    x0: ix,
+                                    y0: iy,
+                                    x1: ix,
+                                    y1: iy,
+                                    fill,
+                                    stroke,
+                                    width: sw,
+                                },
+                                ShapeKind::Line => AnnotationOp::Line {
+                                    x0: ix,
+                                    y0: iy,
+                                    x1: ix,
+                                    y1: iy,
+                                    color: stroke_col,
+                                    width: sw,
+                                },
+                                ShapeKind::Arrow => AnnotationOp::Arrow {
+                                    x0: ix,
+                                    y0: iy,
+                                    x1: ix,
+                                    y1: iy,
+                                    color: stroke_col,
+                                    width: sw,
+                                },
+                                ShapeKind::Mosaic => AnnotationOp::Mosaic {
+                                    x0: ix,
+                                    y0: iy,
+                                    x1: ix,
+                                    y1: iy,
+                                    block: 14,
+                                },
+                                ShapeKind::GaussianBlur => AnnotationOp::GaussianBlur {
+                                    x0: ix,
+                                    y0: iy,
+                                    x1: ix,
+                                    y1: iy,
+                                    radius: 8,
+                                },
+                                ShapeKind::StepBadge => {
+                                    let num = self.next_step_num;
+                                    self.next_step_num = (self.next_step_num + 1).min(99);
+                                    AnnotationOp::StepBadge {
+                                        cx: ix,
+                                        cy: iy,
+                                        radius: 16.0,
+                                        number: num,
+                                        color: self.current_pen_color(),
+                                    }
+                                }
+                            });
+                        }
+                        self.needs_recomposite = true;
+                    }
                 }
-            }
             }
         } else if self.shape_drag != ShapeDrag::None && input.pointer_pressed {
             let (ix, iy) = to_img(px, py);
@@ -3929,8 +4050,10 @@ impl SnippingApp {
         } else if self.shape_drag != ShapeDrag::None && !input.pointer_pressed {
             if let (Some(sel_idx), Some(prev)) = (self.selected_op, self.shape_drag_orig.take()) {
                 if sel_idx < self.ops.len() {
-                    self.undo_stack
-                        .push(HistoryEntry::ReplaceOp { index: sel_idx, prev });
+                    self.undo_stack.push(HistoryEntry::ReplaceOp {
+                        index: sel_idx,
+                        prev,
+                    });
                     self.redo_stack.clear();
                     if let Some(img) = self.image.as_mut() {
                         img.dirty = true;
@@ -4964,10 +5087,14 @@ impl SnippingApp {
         }
 
         let size_str = match self.save_as_est_bytes {
-            Some(b) if b >= 1024 * 1024 => {
-                CycleArena::alloc_fmt(bump, format_args!("Tamaño estimado: {:.2} MB", b as f32 / (1024.0 * 1024.0)))
-            }
-            Some(b) => CycleArena::alloc_fmt(bump, format_args!("Tamaño estimado: {} KB", (b / 1024).max(1))),
+            Some(b) if b >= 1024 * 1024 => CycleArena::alloc_fmt(
+                bump,
+                format_args!("Tamaño estimado: {:.2} MB", b as f32 / (1024.0 * 1024.0)),
+            ),
+            Some(b) => CycleArena::alloc_fmt(
+                bump,
+                format_args!("Tamaño estimado: {} KB", (b / 1024).max(1)),
+            ),
             None => "Tamaño estimado: —",
         };
         canvas.draw_text(
@@ -5004,33 +5131,7 @@ impl SnippingApp {
         .show(canvas, text, input, theme)
         .clicked;
         if save_clicked || res.submitted {
-            let raw = self.save_as_name.as_str().trim();
-            let stem = if raw.is_empty() { "Captura" } else { raw };
-            let ext = match self.save_as_format {
-                SaveFormat::Png => "png",
-                SaveFormat::Jpg => "jpg",
-            };
-            let target = self
-                .settings
-                .screenshots_dir
-                .join(format!("{}.{ext}", stem.trim_end_matches(".png").trim_end_matches(".jpg")));
-            if let Some(parent) = target.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            match self
-                .encode_composited_bytes(self.save_as_format)
-                .and_then(|bytes| std::fs::write(&target, bytes).map_err(|e| e.to_string()))
-            {
-                Ok(()) => {
-                    if let Some(ref mut img) = self.image {
-                        img.path = target.clone();
-                        img.dirty = false;
-                    }
-                    self.set_status(&format!("Guardado como {}", ext.to_ascii_uppercase()));
-                    self.save_as_modal = false;
-                }
-                Err(e) => self.set_status(&e),
-            }
+            self.save_as_with_file_manager();
         }
     }
 
@@ -5650,6 +5751,14 @@ pub fn run_snipping_window(
         inner: SnippingApp,
     }
     impl XdgAppHandler for Wrapper {
+        fn set_waker(&mut self, waker: core_ui::WakeHandle) {
+            self.inner.set_waker(waker);
+        }
+
+        fn poll_background(&mut self) -> bool {
+            self.inner.poll_background()
+        }
+
         fn on_window_state(&mut self, maximized: bool, client_decorations: bool) {
             self.inner.is_maximized = maximized;
             self.inner.client_decorations = client_decorations;

@@ -2257,7 +2257,8 @@ impl SettingsApp {
                             raw_c,
                             self.cfg.theme.is_dark,
                         );
-                        let sr = UiRect::new(wp_x + 46.0 + idx as f32 * 30.0, hex_y + 2.0, 26.0, 26.0);
+                        let sr =
+                            UiRect::new(wp_x + 46.0 + idx as f32 * 30.0, hex_y + 2.0, 26.0, 26.0);
                         let is_sel = self.cfg.theme.accent == c;
                         let border = if is_sel {
                             ColorRgba::rgb(255, 255, 255)

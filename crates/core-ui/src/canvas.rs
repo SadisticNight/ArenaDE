@@ -235,6 +235,22 @@ impl TextEngine {
         self.swash_cache = SwashCache::new();
     }
 
+    /// Lists loaded monospace families without scanning font directories.
+    /// Call when opening a font selector, rather than during rendering.
+    pub fn monospace_families(&self) -> Vec<core_arena::InlineStr<128>> {
+        let mut families = Vec::new();
+        for face in self.font_system.db().faces().filter(|face| face.monospaced) {
+            for (name, _) in &face.families {
+                let name = core_arena::InlineStr::from_str_truncate(name);
+                if !families.contains(&name) {
+                    families.push(name);
+                }
+            }
+        }
+        families.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        families
+    }
+
     /// Loads optional system fonts used by the terminal, independently of desktop text.
     pub fn terminal_fonts(&mut self, use_fira_code: bool) {
         self.set_terminal_font_family(if use_fira_code {
@@ -1429,12 +1445,7 @@ impl SurfaceCanvas {
         color: ColorRgba,
         dash_px: f32,
     ) {
-        if samples.len() < 2
-            || rect.w <= 1.0
-            || rect.h <= 1.0
-            || max_val <= 0.0
-            || color.a == 0
-        {
+        if samples.len() < 2 || rect.w <= 1.0 || rect.h <= 1.0 || max_val <= 0.0 || color.a == 0 {
             return;
         }
         let pw = self.pixmap.width() as i32;

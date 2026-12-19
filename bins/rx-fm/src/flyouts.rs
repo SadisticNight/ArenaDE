@@ -177,12 +177,8 @@ fn draw_colored_wrapped_spans(
                 cursor_x += need_space;
             }
             let avail_w = (rect.right() - cursor_x).max(1.0);
-            let word_rect = UiRect::new(
-                cursor_x,
-                cursor_y,
-                (word_w + 2.0).min(avail_w),
-                line_height,
-            );
+            let word_rect =
+                UiRect::new(cursor_x, cursor_y, (word_w + 2.0).min(avail_w), line_height);
             if bold {
                 canvas.draw_text_aligned_bold(
                     text,
@@ -1473,8 +1469,7 @@ impl FmApp {
             file_item_rows.push(
                 Row::new("Ejecutar como administrador", RunAsAdmin).icon(FluentIcon::OptionsGear),
             );
-            file_item_rows
-                .push(Row::new("Imprimir", PrintFile).icon(FluentIcon::Document));
+            file_item_rows.push(Row::new("Imprimir", PrintFile).icon(FluentIcon::Document));
             file_item_rows.push(DIVIDER);
         } else if is_exec {
             file_item_rows.push(
@@ -1485,8 +1480,7 @@ impl FmApp {
                 Row::new("Abrir con", Open(FolderSubmenu::OpenWith)).icon(FluentIcon::Extensions),
             );
             if self.context_menu.flags[1] {
-                file_item_rows
-                    .push(Row::new("Imprimir", PrintFile).icon(FluentIcon::Document));
+                file_item_rows.push(Row::new("Imprimir", PrintFile).icon(FluentIcon::Document));
             }
         }
         if !is_desktop && file_item_path.is_some_and(|p| is_archive_path(Path::new(p.as_str()))) {
@@ -3660,8 +3654,10 @@ impl FmApp {
                                 });
                             }
                             2 => {
-                                let cwd_alloc =
-                                    core_arena::CycleArena::alloc_str(bump, &self.tab().cwd.to_string_lossy());
+                                let cwd_alloc = core_arena::CycleArena::alloc_str(
+                                    bump,
+                                    &self.tab().cwd.to_string_lossy(),
+                                );
                                 self.location.activate_with_cwd(cwd_alloc);
                             }
                             3 => {

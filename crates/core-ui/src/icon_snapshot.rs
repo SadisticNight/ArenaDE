@@ -269,12 +269,10 @@ mod tests {
         let mut fresh = IconCache::new("test-theme");
         load(&mut fresh, &snapshot);
         assert!(fresh.path_index.is_none());
-        assert!(
-            fresh
-                .slots
-                .iter()
-                .any(|s| s.key.as_str() == "test-icon" && s.pixmap.is_some())
-        );
+        assert!(fresh
+            .slots
+            .iter()
+            .any(|s| s.key.as_str() == "test-icon" && s.pixmap.is_some()));
         std::fs::write(&source, b"changed source").unwrap();
         let mut changed = IconCache::new("test-theme");
         load(&mut changed, &snapshot);

@@ -749,7 +749,9 @@ impl LayerAppHandler for OverlayApp {
                         return false;
                     }
                 }
-            } else if !ib_r.contains(px, py) && input.pointer_just_pressed && sel_rect.contains(px, py)
+            } else if !ib_r.contains(px, py)
+                && input.pointer_just_pressed
+                && sel_rect.contains(px, py)
             {
                 match self.inline_tool {
                     InlineTool::Pen => {

@@ -110,6 +110,16 @@ for config in kwinrc kdeglobals kcminputrc; do
         cp -a "$CONFIG_BASE/$config" "$BACKUP_DIR/$config"
     fi
 done
+for launcher in "${XDG_DATA_HOME:-$HOME/.local/share}"/applications/*.desktop; do
+    case "$(basename "$launcher")" in
+        chatgpt.desktop|ChatGPT.desktop|antigravity.desktop|Antigravity.desktop)
+            if [ -f "$launcher" ]; then
+                mkdir -p "$BACKUP_DIR/applications"
+                cp "$launcher" "$BACKUP_DIR/applications/"
+            fi
+            ;;
+    esac
+done
 echo "Respaldo de configuración: $BACKUP_DIR"
 
 echo "=== [2/4] Instalando binario multi-call y symlinks en ~/.local/bin ==="
@@ -361,10 +371,49 @@ mkdir -p "$APP_DIR"
 APP_ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor"
 APP_ICON_SOURCE="$ROOT_DIR/assets/icons/ArenaDE-Cobre"
 install -d "$APP_ICON_DIR/256x256/apps" "$APP_ICON_DIR/32x32/apps"
-for name in rx-calc rx-settings rx-tasks arenade-cobre-recortes kali-nmap kali-zenmap-root; do
+for name in rx-calc rx-settings rx-tasks arenade-cobre-recortes kali-nmap kali-zenmap-root chatgpt antigravity; do
     install -m644 "$APP_ICON_SOURCE/scalable/apps/$name.png" "$APP_ICON_DIR/256x256/apps/$name.png"
     install -m644 "$APP_ICON_SOURCE/32x32/apps/$name.png" "$APP_ICON_DIR/32x32/apps/$name.png"
 done
+# Preserve launch commands while using ArenaDE icons for known application launchers.
+python3 - "$APP_DIR" "$APP_ICON_DIR/256x256/apps" <<'PYICONS'
+import os
+from pathlib import Path
+import re
+import sys
+
+applications = Path(sys.argv[1])
+icons = Path(sys.argv[2])
+roots = [applications]
+roots.extend(Path(root) / "applications" for root in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":") if root)
+seen = set()
+for root in roots:
+    for source in sorted(root.glob("*.desktop")):
+        name = source.stem.casefold()
+        if name not in {"chatgpt", "antigravity"} or source.name in seen:
+            continue
+        seen.add(source.name)
+        text = source.read_text()
+        section = ""
+        lines = []
+        inserted = False
+        for line in text.splitlines():
+            if line.strip().startswith("["):
+                if section == "[Desktop Entry]" and not inserted:
+                    lines.append(f"Icon={icons / (name + '.png')}")
+                    inserted = True
+                section = line.strip()
+            if section == "[Desktop Entry]" and re.match(r"^Icon\s*=", line):
+                if not inserted:
+                    lines.append(f"Icon={icons / (name + '.png')}")
+                    inserted = True
+            else:
+                lines.append(line)
+        if section == "[Desktop Entry]" and not inserted:
+            lines.append(f"Icon={icons / (name + '.png')}")
+        (applications / source.name).write_text("\n".join(lines) + "\n")
+PYICONS
+python3 "$ROOT_DIR/scripts/install-virtualbox-launcher.py" "$APP_DIR" "$BACKUP_DIR/applications"
 install -m644 "$ROOT_DIR/dist/rx-calc.desktop" "$APP_DIR/rx-calc.desktop"
 install -m644 "$ROOT_DIR/dist/rx-install.desktop" "$APP_DIR/rx-install.desktop"
 install -m644 "$ROOT_DIR/dist/arenade-limit-ui.desktop" "$APP_DIR/arenade-limit-ui.desktop"

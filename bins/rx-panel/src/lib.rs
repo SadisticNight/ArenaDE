@@ -372,8 +372,16 @@ struct AppDrag {
 fn pinned_matches(pin: &QuickLaunchEntry, win: &ToplevelSlot) -> bool {
     let cmd = pin.cmd.as_str().split_whitespace().next().unwrap_or("");
     let cmd = cmd.rsplit('/').next().unwrap_or(cmd);
-    let app = win.app_id.as_str();
+    let cmd = cmd.strip_suffix(".desktop").unwrap_or(cmd);
+    let raw_app = win.app_id.as_str();
+    let app = raw_app.strip_suffix(".desktop").unwrap_or(raw_app);
+    let firefox_launcher =
+        cmd.eq_ignore_ascii_case("firefox") || cmd.eq_ignore_ascii_case("firefox-esr");
     app.eq_ignore_ascii_case(cmd)
+        || (firefox_launcher
+            && ["firefox", "firefox-esr", "firefox_firefox"]
+                .iter()
+                .any(|id| app.eq_ignore_ascii_case(id)))
         || app
             .rsplit('.')
             .next()
@@ -1100,7 +1108,7 @@ fn spawn_sibling_args(bin: &str, args: &[&str]) {
 
 const MAX_QUICKLAUNCH: usize = 8;
 const MAX_PLUGINS: usize = 16;
-const SCREENSHOT_BUTTON_SPAN: f32 = 22.0;
+const SCREENSHOT_BUTTON_SPAN: f32 = 28.0;
 
 fn parse_desktop_quicklaunch(path_or_id: &str) -> Option<QuickLaunchEntry> {
     let candidate = if path_or_id.contains('/') {
@@ -1815,8 +1823,7 @@ impl PanelLayerApp {
     fn desktop_flyout_limit(span: u32) -> usize {
         let usable = span.saturating_sub((2.0 * DESKTOP_FLYOUT_PAD) as u32) as f32;
         let step = DESKTOP_FLYOUT_CARD_W + DESKTOP_FLYOUT_GAP;
-        (((usable + DESKTOP_FLYOUT_GAP) / step).floor() as usize)
-            .clamp(1, MAX_WINDOW_DESKTOPS + 1)
+        (((usable + DESKTOP_FLYOUT_GAP) / step).floor() as usize).clamp(1, MAX_WINDOW_DESKTOPS + 1)
     }
 
     fn open_desktop_flyout(&mut self, rect: UiRect, span: u32) {
@@ -1907,7 +1914,7 @@ impl PanelLayerApp {
             return;
         };
         let id = item.item_id;
-        if id.is_empty() {
+        if id.is_empty() || matches!(id.as_str(), "rx-audio" | "rx-net" | "rx-power") {
             return;
         }
         if settings::toggle_list(
@@ -3566,11 +3573,12 @@ impl PanelLayerApp {
                 spawn_sibling("rx-shot");
             }
         }
+        let size = 22.0_f32.min(rect.w - 6.0).min(rect.h - 6.0);
         let icon = UiRect::new(
-            rect.x + (rect.w - 14.0) * 0.5,
-            rect.y + (rect.h - 14.0) * 0.5,
-            14.0,
-            14.0,
+            rect.x + (rect.w - size) * 0.5,
+            rect.y + (rect.h - size) * 0.5,
+            size,
+            size,
         );
         self.icon_cache
             .draw_icon(canvas, "arenade-cobre-recortes", icon, theme.text_primary);
@@ -4542,8 +4550,8 @@ impl LayerAppHandler for PanelLayerApp {
                         if win_count > 0 {
                             let icon_sz = 24.0;
                             let icon_gap = 6.0;
-                            let total_w = win_count as f32 * icon_sz
-                                + (win_count - 1) as f32 * icon_gap;
+                            let total_w =
+                                win_count as f32 * icon_sz + (win_count - 1) as f32 * icon_gap;
                             let start_x = preview.x + (preview.w - total_w) * 0.5;
                             let icon_y = preview.y + (preview.h - icon_sz) * 0.5;
                             for (n, (_, win)) in self
@@ -5820,7 +5828,10 @@ impl LayerAppHandler for PanelLayerApp {
                     .filter(|i| {
                         !matches!(
                             buttons[*i].1,
-                            AppButton::Status(PanelPlugin::Tray, MAX_PLUGINS)
+                            AppButton::Status(
+                                PanelPlugin::Tray | PanelPlugin::KbIndicator | PanelPlugin::Clock,
+                                _
+                            )
                         )
                     })
                     .map(|i| AppDrag {
@@ -8505,6 +8516,35 @@ mod tests {
         assert!(app.dnd_hover_pos.is_none());
         assert!(app.dnd_hover_task.is_none());
         assert!(app.take_toplevel_action().is_none());
+    }
+
+    #[test]
+    fn ubuntu_launchers_match_desktop_ids_and_snap_firefox() {
+        let (_tx, rx) = mpsc::channel();
+        let mut panel = PanelLayerApp::new(rx);
+        for (command, app_id, expected) in [
+            (
+                "/usr/share/applications/sublime_text.desktop",
+                "sublime_text",
+                true,
+            ),
+            ("firefox", "firefox_firefox", true),
+            ("firefox-esr", "firefox", true),
+            ("firefox", "org.other.browser", false),
+        ] {
+            let pin = QuickLaunchEntry {
+                label: InlineStr::from_str_truncate("Test"),
+                cmd: InlineStr::from_str_truncate(command),
+                icon: InlineStr::from_str_truncate("test"),
+            };
+            panel.on_toplevel_event(ToplevelEvent::Updated {
+                id: "ubuntu-test",
+                app_id,
+                title: "Test",
+            });
+            let (_, window) = panel.toplevels.iter().next().unwrap();
+            assert_eq!(pinned_matches(&pin, window), expected);
+        }
     }
 
     #[test]

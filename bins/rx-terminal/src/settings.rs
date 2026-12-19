@@ -242,6 +242,7 @@ pub(crate) struct WtSettings {
     pub confirm_close_all_tabs: bool,
     pub shell_integration: bool,
     pub fira_code_ligatures: bool,
+    pub font_size_step: u8,
     pub language: Language,
     pub word_delimiters: InlineStr<96>,
     pub defaults: Profile,
@@ -268,6 +269,7 @@ impl Default for WtSettings {
             confirm_close_all_tabs: true,
             shell_integration: true,
             fira_code_ligatures: false,
+            font_size_step: 2,
             language: Language::Es,
             word_delimiters: InlineStr::from_str_truncate(" /\\()\"'-.,:;<>~!@#$%^&*|+=[]{}~?│"),
             defaults: Profile::default(),
@@ -320,6 +322,7 @@ impl WtSettings {
             self.defaults.font_size = legacy.font_size;
             self.defaults.opacity = (legacy.background_opacity * 100.0).round() as u8;
             self.language = legacy.language;
+            self.font_size_step = legacy.font_size_step;
             for profile in &mut self.profiles {
                 profile.font_face = self.defaults.font_face;
                 profile.font_size = self.defaults.font_size;
@@ -448,6 +451,9 @@ impl WtSettings {
         if let Some(v) = root.get("firaCodeLigatures").and_then(JsonValue::as_bool) {
             s.fira_code_ligatures = v;
         }
+        if let Some(v) = root.get("fontSizeStep").and_then(JsonValue::as_u64) {
+            s.font_size_step = v.clamp(1, 8) as u8;
+        }
         if let Some(v) = root.get("language").and_then(JsonValue::as_str) {
             s.language = match v {
                 "en" => Language::En,
@@ -546,6 +552,10 @@ impl WtSettings {
             (
                 "firaCodeLigatures".into(),
                 JsonValue::Bool(self.fira_code_ligatures),
+            ),
+            (
+                "fontSizeStep".into(),
+                JsonValue::Number(f64::from(self.font_size_step)),
             ),
             ("language".into(), JsonValue::String(lang.to_string())),
             (

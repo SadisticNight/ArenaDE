@@ -841,6 +841,36 @@ fn has_bluetooth_adapter() -> bool {
         .is_some()
 }
 
+// Match the executable as well as the desktop filename: distributions and users
+// can rename launchers, and explicit ArenaDE autostart bypasses XDG filtering.
+fn is_foreign_network_applet(args: &[String]) -> bool {
+    let Some(first) = args.first() else {
+        return false;
+    };
+    let basename = |value: &str| {
+        Path::new(value)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("")
+            .to_owned()
+    };
+    let mut command = first;
+    if basename(first) == "env" {
+        let Some(actual) = args
+            .iter()
+            .skip(1)
+            .find(|arg| arg.as_str() != "--" && arg.as_str() != "-i" && !arg.contains('='))
+        else {
+            return false;
+        };
+        command = actual;
+    }
+    matches!(
+        basename(command).as_str(),
+        "nm-applet" | "nm-tray" | "connman-gtk" | "connman-ui" | "cmst"
+    )
+}
+
 fn should_skip_xdg_autostart(
     file_name: &str,
     rx_daemon_enabled: bool,
@@ -990,6 +1020,15 @@ impl SessionSupervisor {
             let Some(args) = core_ui::security::split_command(cmd.as_str()) else {
                 continue;
             };
+            if self
+                .daemons
+                .iter()
+                .any(|(_, slot)| slot.name.as_str() == "rx-daemon" && slot.enabled)
+                && is_foreign_network_applet(&args)
+            {
+                eprintln!("rx-session: skipping redundant network applet from ArenaDE autostart");
+                continue;
+            }
             let sibling = resolve_sibling_binary(&args[0]);
             let executable = if sibling.is_file() {
                 sibling
@@ -1023,14 +1062,16 @@ impl SessionSupervisor {
         let has_bluetooth = has_bluetooth_adapter();
 
         for (name, cmd) in collect_xdg_autostart_commands(&dirs, &desktops) {
-            if should_skip_xdg_autostart(
-                &name,
-                rx_daemon_enabled,
-                rx_notify_enabled,
-                rx_clip_enabled,
-                no_at_bridge,
-                has_bluetooth,
-            ) {
+            if (rx_daemon_enabled && is_foreign_network_applet(&cmd))
+                || should_skip_xdg_autostart(
+                    &name,
+                    rx_daemon_enabled,
+                    rx_notify_enabled,
+                    rx_clip_enabled,
+                    no_at_bridge,
+                    has_bluetooth,
+                )
+            {
                 eprintln!("rx-session: skipping redundant XDG autostart {name}");
                 continue;
             }
@@ -1509,6 +1550,34 @@ touchpad_disable_while_typing = true
     }
 
     #[test]
+    fn network_applet_filter_uses_executable_independently_of_launcher_name() {
+        for args in [
+            vec!["nm-applet", "--indicator"],
+            vec!["/usr/bin/nm-applet"],
+            vec!["nm-tray"],
+            vec!["connman-gtk"],
+            vec!["connman-ui"],
+            vec!["cmst"],
+            vec!["/usr/bin/env", "GDK_BACKEND=x11", "/usr/bin/nm-applet"],
+            vec!["env", "-i", "--", "nm-tray"],
+        ] {
+            let args: Vec<String> = args.into_iter().map(String::from).collect();
+            assert!(is_foreign_network_applet(&args), "{args:?}");
+        }
+        for args in [
+            vec![],
+            vec!["rx-net", "--popup"],
+            vec!["NetworkManager"],
+            vec!["nm-connection-editor"],
+            vec!["notify-send", "nm-applet"],
+            vec!["env", "NAME=nm-applet", "rx-net"],
+        ] {
+            let args: Vec<String> = args.into_iter().map(String::from).collect();
+            assert!(!is_foreign_network_applet(&args), "{args:?}");
+        }
+    }
+
+    #[test]
     fn skips_redundant_and_x11_only_xdg_autostart_entries() {
         assert!(should_skip_xdg_autostart(
             "picom.desktop",
@@ -1584,11 +1653,10 @@ touchpad_disable_while_typing = true
     fn print_env_respects_existing_arenade_wm_and_implicit_default() {
         let implicit = SessionSettings::default();
         assert!(!implicit.window_manager_explicit);
-        assert!(!implicit
-            .render_shell_exports(None)
-            .contains("ARENADE_WM"));
+        assert!(!implicit.render_shell_exports(None).contains("ARENADE_WM"));
 
-        let explicit = SessionSettings::parse_toml("[session]\nwindow_manager = \"kwin_wayland\"\n");
+        let explicit =
+            SessionSettings::parse_toml("[session]\nwindow_manager = \"kwin_wayland\"\n");
         assert!(explicit
             .render_shell_exports(None)
             .contains("export ARENADE_WM='kwin_wayland'"));

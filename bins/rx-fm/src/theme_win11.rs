@@ -2,8 +2,8 @@
 
 //! Windows 11 Fluent palette derivation and crisp vector chrome icons for `rx-fm`.
 
-use core_ui::{ColorRgba, SurfaceCanvas, Theme, UiRect};
 pub use core_ui::{draw_fluent_icon, load_fluent_icons, FluentIcon};
+use core_ui::{ColorRgba, SurfaceCanvas, Theme, UiRect};
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
 #[derive(Copy, Clone, Debug)]

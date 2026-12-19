@@ -1186,9 +1186,7 @@ fn execute_overlay_capture(
         overlay::OverlayOutcome::InlineFinished { rect, ops, action } => {
             std::thread::sleep(Duration::from_millis(80));
             let target = match (action, custom_out) {
-                (overlay::InlineAction::Save, None) => {
-                    next_shot_path_in(&settings.screenshots_dir)
-                }
+                (overlay::InlineAction::Save, None) => next_shot_path_in(&settings.screenshots_dir),
                 _ => resolve_capture_output_path(settings, custom_out),
             };
             let mut pm = if frozen.is_some() {

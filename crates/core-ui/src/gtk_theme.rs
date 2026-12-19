@@ -2100,7 +2100,10 @@ mod tests {
         let bright_src = ColorRgba::rgb(0xf0, 0xd0, 0xe0);
         let adapted_light = adapt_accent_for_mode(bright_src, false);
         let (_, _, l_light) = rgb_to_hsl(adapted_light);
-        assert!((0.32..=0.50).contains(&l_light), "light lightness {l_light}");
+        assert!(
+            (0.32..=0.50).contains(&l_light),
+            "light lightness {l_light}"
+        );
     }
 
     #[test]

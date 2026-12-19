@@ -136,7 +136,11 @@ pub(crate) fn is_pickable_wallpaper_image(path: &Path) -> bool {
 pub(crate) fn open_file_path(path: &Path) {
     let path = path.to_path_buf();
     std::thread::spawn(move || {
-        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("deb")) {
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("deb"))
+        {
             let _ = Command::new("rx-install").arg(&path).spawn();
             return;
         }
@@ -469,6 +473,9 @@ pub struct FmApp {
     pub(crate) tab_rects_len: usize,
     pub(crate) tab_drag_hover: Option<(usize, Instant)>,
     pub(crate) pick_image_mode: bool,
+    pub(crate) save_file_name: Option<InlineStr<128>>,
+    pub(crate) save_name_focused: bool,
+    pub(crate) overwrite_target: Option<PathBuf>,
     pub(crate) picked_output: Option<Arc<Mutex<Option<PathBuf>>>>,
     pub(crate) home_path: PathBuf,
     pub(crate) trash_path: PathBuf,
@@ -569,7 +576,11 @@ impl FmApp {
         } else {
             FmOptions::default()
         };
-        let options_mtime = if live_system { FmOptions::mtime() } else { None };
+        let options_mtime = if live_system {
+            FmOptions::mtime()
+        } else {
+            None
+        };
         let show_hidden = options.show_hidden;
         let mut bookmarks = FixedSlotArena::new();
         load_places_and_bookmarks_for(&home_path, &trash_path, &mut bookmarks);
@@ -690,6 +701,9 @@ impl FmApp {
             tab_rects_len: 0,
             tab_drag_hover: None,
             pick_image_mode,
+            save_file_name: None,
+            save_name_focused: true,
+            overwrite_target: None,
             picked_output,
             home_path,
             trash_path,
@@ -864,9 +878,7 @@ impl FmApp {
     }
 
     pub(crate) fn reload_options_if_changed(&mut self) -> bool {
-        if !self.live_system
-            || self.options_checked_at.elapsed() < Duration::from_millis(500)
-        {
+        if !self.live_system || self.options_checked_at.elapsed() < Duration::from_millis(500) {
             return false;
         }
         self.options_checked_at = Instant::now();
@@ -2368,6 +2380,30 @@ impl XdgAppHandler for FmApp {
         if self.should_exit {
             return false;
         }
+        let picker_input = input;
+        if self.save_file_name.is_some() && input.pointer_just_pressed {
+            self.save_name_focused = input.pointer_pos.1 >= canvas.height() as f32 - PICKER_BAR_H
+                && input.pointer_pos.0 < canvas.width() as f32 - 250.0;
+        }
+        let filename_input = InputState {
+            pointer_pos: input.pointer_pos,
+            pointer_left: input.pointer_left,
+            pointer_pressed: input.pointer_pressed,
+            pointer_just_pressed: input.pointer_just_pressed,
+            primary_press_pos: input.primary_press_pos,
+            pointer_just_released: input.pointer_just_released,
+            primary_release_pos: input.primary_release_pos,
+            secondary_just_released: input.secondary_just_released,
+            scroll_delta_y: input.scroll_delta_y,
+            scroll_delta_y_precise: input.scroll_delta_y_precise,
+            scroll_continuous: input.scroll_continuous,
+            ..InputState::new()
+        };
+        let input = if self.save_file_name.is_some() && self.save_name_focused {
+            &filename_input
+        } else {
+            input
+        };
         self.motion_regions.clear();
         self.drop_zones.clear();
         self.col_divider_hovered = false;
@@ -2419,15 +2455,17 @@ impl XdgAppHandler for FmApp {
             }
         }
 
+        // Filename input owns keyboard events while focused; navigation keeps pointer input.
+        let filename_editing = self.save_file_name.is_some() && self.save_name_focused;
         // Inline rename / LocationBar / Search / Global keyboard routing
-        let editing_inline = if !overlay_open {
+        let editing_inline = if !overlay_open && !filename_editing {
             self.handle_inline_rename_keys(input)
         } else {
             false
         };
-        if !overlay_open && !editing_inline && input.captured_shortcut.as_str() == "F5" {
+        if !overlay_open && !editing_inline && !filename_editing && input.captured_shortcut.as_str() == "F5" {
             self.reload_dir();
-        } else if !overlay_open && !editing_inline {
+        } else if !overlay_open && !editing_inline && !filename_editing {
             let cwd_buf = CycleArena::alloc_str(bump, &self.tab().cwd.to_string_lossy());
             let loc_changed = self.location.update(input, cwd_buf);
             if loc_changed && self.location.focused {
@@ -2522,7 +2560,7 @@ impl XdgAppHandler for FmApp {
             overlay_open,
         );
 
-        let bottom_bar_h = if self.pick_image_mode {
+        let bottom_bar_h = if self.pick_image_mode || self.save_file_name.is_some() {
             PICKER_BAR_H
         } else {
             STATUS_BAR_H
@@ -2632,17 +2670,19 @@ impl XdgAppHandler for FmApp {
 
         // 5. Status Bar / Picker Footer
         let status_r = UiRect::new(0.0, body_y + body_h, win_w, bottom_bar_h);
-        self.draw_status_bar(
+        if !self.draw_status_bar(
             canvas,
             text,
-            input,
+            picker_input,
             theme,
             &palette,
             bump,
             status_r,
             item_count,
             overlay_open || self.inline_rename.is_some(),
-        );
+        ) {
+            return false;
+        }
 
         // 6. Complete internal drag drop on pointer release (or hand off outside window)
         if let Some(d) = self.drag.clone() {
@@ -2756,6 +2796,7 @@ pub fn run_main() {
     let mut folder_options = false;
     let mut pos_arg: Option<PathBuf> = None;
     let mut pick_image = false;
+    let mut save_file_name = None;
     let mut desktop_arg = false;
     let mut self_test = false;
 
@@ -2764,6 +2805,9 @@ pub fn run_main() {
         match arg.as_str() {
             "--self-test" => self_test = true,
             "--pick-image" => pick_image = true,
+            "--save-file" => {
+                save_file_name = args.next();
+            }
             "--desktop" => desktop_arg = true,
             "--folder-options" => folder_options = true,
             "--open-with" => {
@@ -2808,13 +2852,13 @@ pub fn run_main() {
         return;
     }
 
-    let picked_output = if pick_image {
+    let picked_output = if pick_image || save_file_name.is_some() {
         Some(Arc::new(Mutex::new(None)))
     } else {
         None
     };
 
-    let app = if let Some(dir) = show_folder.or(pos_arg) {
+    let mut app = if let Some(dir) = show_folder.or(pos_arg) {
         let target = if dir.exists() { dir } else { home_dir() };
         FmApp::new(target, true, pick_image, picked_output.clone())
     } else if desktop_arg {
@@ -2828,6 +2872,11 @@ pub fn run_main() {
     } else {
         FmApp::new_home(true, false, None)
     };
+
+    if let Some(name) = save_file_name {
+        app.save_file_name = Some(InlineStr::from_str_truncate(&name));
+        app.window_title_update = Some(InlineStr::from_str_truncate("Guardar como"));
+    }
 
     let cfg = XdgWindowConfig {
         title: "Explorador de archivos",

@@ -1432,10 +1432,13 @@ pub fn rasterize_svg_subset(
             if let Some(ref mut g) = cur_grad {
                 let offset = find_attr(attrs_str, "offset")
                     .and_then(|v| {
-                        v.trim_end_matches('%')
-                            .parse::<f32>()
-                            .ok()
-                            .map(|n| if v.ends_with('%') { n / 100.0 } else { n })
+                        v.trim_end_matches('%').parse::<f32>().ok().map(|n| {
+                            if v.ends_with('%') {
+                                n / 100.0
+                            } else {
+                                n
+                            }
+                        })
                     })
                     .unwrap_or(0.0);
                 let mut stop_col = find_attr(attrs_str, "stop-color")
@@ -2673,14 +2676,13 @@ mod tests {
             UiRect::new(0.0, 0.0, 0.0, 0.0),
             ColorRgba::rgb(255, 255, 255),
         );
-        assert!(
-            tiny.pixmap()
-                .data()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0)
-        );
+        assert!(tiny
+            .pixmap()
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0));
 
         for icon in VectorIcon::ALL {
             let mut canvas = SurfaceCanvas::new(32, 32).unwrap();

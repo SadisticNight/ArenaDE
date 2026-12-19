@@ -17,3 +17,16 @@ rx-terminal -e /bin/sh -c 'printf "Hola\n"; exec /bin/sh'
 - **Búsqueda flotante (`Ctrl+Shift+F`):** contador de coincidencias, `↑`/`↓`, `Aa` (mayúsculas) y `.*` (expresiones).
 - **Integración con Zsh y Bash:** hooks livianos (`OSC 7` para CWD en duplicar/dividir pestañas y `OSC 133;A/C/D` para marcas de prompt/estado) compatibles con Powerlevel10k, Oh-My-Zsh y Starship.
 - **Motor VT/PTY:** `portable-pty` + `vt100` (Unicode/CJK/emoji, ligaduras opcionales, 6 formas de cursor WT, `OSC 8` enlaces, `OSC 9;4`/`9;9`/`52`, ratón SGR/píxel e IME Wayland).
+
+Los ajustes principales de `tarenaconf` están en **Ctrl+, → Apariencia**:
+idioma, familia monoespaciada, tamaño de fuente, transparencia y paso de zoom
+para `Ctrl++`, `Ctrl+-` y sus equivalentes del teclado numérico. Cada clic en la
+familia recorre las fuentes cargadas por el motor, sin escanear fontconfig.
+**Guardar** aplica y conserva la selección; **Descartar** cancela los cambios.
+Los cambios generales actualizan los perfiles que conservaban los valores
+predeterminados anteriores; los perfiles también tienen controles individuales.
+
+El servidor gráfico y la sincronización se muestran como información: la terminal
+nativa usa Wayland y los callbacks de frame del compositor. Las antiguas claves
+`linux_display_server` y `sync_to_monitor` no seleccionaban otro backend ni
+cambiaban esa sincronización.

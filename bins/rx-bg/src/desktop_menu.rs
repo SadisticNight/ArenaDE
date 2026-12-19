@@ -456,8 +456,8 @@ impl BgLayerApp {
                 .skip(self.desktop_extension_page * 8)
                 .take(8)
             {
-                extensions[extension_count] =
-                    ContextMenuItem::item(extension.label.as_str()).with_icon(FluentIcon::Extensions);
+                extensions[extension_count] = ContextMenuItem::item(extension.label.as_str())
+                    .with_icon(FluentIcon::Extensions);
                 extension_count += 1;
             }
             if self.desktop_extensions.extensions.len() > 8 {

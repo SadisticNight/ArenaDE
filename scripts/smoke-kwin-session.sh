@@ -19,6 +19,20 @@ Name=ArenaDE Smoke Test
 OnlyShowIn=ArenaDE;
 Exec=/bin/true
 EOF
+# A renamed distribution launcher must not start a second network interface.
+mkdir -p "$SMOKE_XDG_DIR/bin" "$SMOKE_XDG_DIR/arenade"
+cat > "$SMOKE_XDG_DIR/bin/nm-applet" <<EOF
+#!/bin/sh
+touch "$SMOKE_XDG_DIR/foreign-network-started"
+EOF
+chmod +x "$SMOKE_XDG_DIR/bin/nm-applet"
+printf 'autostart = "%s/bin/nm-applet"\n' "$SMOKE_XDG_DIR" > "$SMOKE_XDG_DIR/arenade/config.toml"
+cat > "$SMOKE_XDG_DIR/autostart/distribution-network.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Distribution Network Applet
+Exec=/usr/bin/env GDK_BACKEND=x11 $SMOKE_XDG_DIR/bin/nm-applet --indicator
+EOF
 export XDG_CONFIG_HOME="$SMOKE_XDG_DIR"
 export XDG_CONFIG_DIRS="$SMOKE_XDG_DIR"
 trap 'rm -rf "$SMOKE_XDG_DIR"' EXIT
@@ -75,6 +89,10 @@ sleep 0.5
 
 # Confirm core graphical clients stayed alive under kwin_wayland.
 FAILED=0
+if [ -e "$SMOKE_XDG_DIR/foreign-network-started" ]; then
+    echo "[kwin-smoke] ERROR: a foreign network applet started alongside rx-net" >&2
+    FAILED=1
+fi
 if ! kill -0 "$SESSION_PID" 2>/dev/null; then
     echo "[kwin-smoke] ERROR: rx-session exited prematurely" >&2
     FAILED=1

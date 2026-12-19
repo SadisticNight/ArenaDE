@@ -23,11 +23,14 @@ fn seconds_remaining(deadline: Instant, now: Instant) -> u64 {
 
 impl XdgAppHandler for Countdown {
     fn next_timer_timeout(&self) -> Option<Duration> {
-        self.next_tick.map(|tick| tick.saturating_duration_since(Instant::now()))
+        self.next_tick
+            .map(|tick| tick.saturating_duration_since(Instant::now()))
     }
 
     fn on_timer_ready(&mut self) -> bool {
-        self.next_tick = self.deadline.map(|deadline| (Instant::now() + Duration::from_secs(1)).min(deadline));
+        self.next_tick = self
+            .deadline
+            .map(|deadline| (Instant::now() + Duration::from_secs(1)).min(deadline));
         true
     }
 
@@ -119,18 +122,38 @@ mod tests {
     #[test]
     fn countdown_can_be_cancelled_and_only_completes_when_expired() {
         let completed = Rc::new(Cell::new(false));
-        let mut app = Countdown { seconds: 3, deadline: None, completed: completed.clone(), next_tick: None };
+        let mut app = Countdown {
+            seconds: 3,
+            deadline: None,
+            completed: completed.clone(),
+            next_tick: None,
+        };
         let mut canvas = SurfaceCanvas::new(360, 150).unwrap();
         let mut text = TextEngine::new();
         let theme = Theme::lxqt_dark();
         let mut arena = CycleArena::new();
-        assert!(arena.scope(|bump| app.frame(&mut canvas, &mut text, &InputState::new(), &theme, bump)));
+        assert!(arena.scope(|bump| app.frame(
+            &mut canvas,
+            &mut text,
+            &InputState::new(),
+            &theme,
+            bump
+        )));
         assert!(app.next_timer_timeout().is_some());
-        let cancel = InputState { key_escape: true, ..InputState::new() };
+        let cancel = InputState {
+            key_escape: true,
+            ..InputState::new()
+        };
         assert!(!arena.scope(|bump| app.frame(&mut canvas, &mut text, &cancel, &theme, bump)));
         assert!(!completed.get());
         app.deadline = Some(Instant::now());
-        assert!(!arena.scope(|bump| app.frame(&mut canvas, &mut text, &InputState::new(), &theme, bump)));
+        assert!(!arena.scope(|bump| app.frame(
+            &mut canvas,
+            &mut text,
+            &InputState::new(),
+            &theme,
+            bump
+        )));
         assert!(completed.get());
     }
 

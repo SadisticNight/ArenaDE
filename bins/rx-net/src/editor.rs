@@ -1160,18 +1160,14 @@ fn worker_handle(
                     if !latest.contains_key(section) {
                         continue;
                     }
-                    let secrets: Settings = dbus_call!(
-                        conn,
-                        path.as_str(),
-                        IFACE,
-                        "GetSecrets",
-                        &(section,)
-                    )
-                    .map_err(|_| {
-                        format!(
+                    let secrets: Settings =
+                        dbus_call!(conn, path.as_str(), IFACE, "GetSecrets", &(section,)).map_err(
+                            |_| {
+                                format!(
                             "No se pudieron recuperar las credenciales de {section}; no se guardó"
                         )
-                    })?;
+                            },
+                        )?;
                     for (name, values) in secrets {
                         latest.entry(name).or_default().extend(values);
                     }
@@ -1181,13 +1177,8 @@ fn worker_handle(
                 patch(&mut latest, *i, value)?;
             }
             if path.is_empty() {
-                let added: OwnedObjectPath = dbus_call!(
-                    conn,
-                    SETTINGS,
-                    SETTINGS_IFACE,
-                    "AddConnection",
-                    &(&latest,)
-                )?;
+                let added: OwnedObjectPath =
+                    dbus_call!(conn, SETTINGS, SETTINGS_IFACE, "AddConnection", &(&latest,))?;
                 *path = InlineStr::from_str_truncate(added.as_str());
             } else {
                 dbus_call_void!(conn, path.as_str(), IFACE, "Update", &(&latest,))?;
@@ -1501,8 +1492,8 @@ fn handle_scrollbar(
         if input.pointer_pos.1 >= thumb_rect.y && input.pointer_pos.1 <= thumb_rect.y + thumb_h {
             *drag = Some((input.pointer_pos.1, *scroll));
         } else {
-            let ratio = ((input.pointer_pos.1 - track.y - thumb_h * 0.5) / scrollable_px)
-                .clamp(0.0, 1.0);
+            let ratio =
+                ((input.pointer_pos.1 - track.y - thumb_h * 0.5) / scrollable_px).clamp(0.0, 1.0);
             *scroll = (ratio * max_scroll as f32).round() as usize;
             *drag = Some((input.pointer_pos.1, *scroll));
         }
@@ -1578,7 +1569,14 @@ fn draw_cell_input<const N: usize>(
         password_mode: false,
         focused: !disabled && focused,
     }
-    .show(ctx.canvas, ctx.text, active_input, ctx.theme, ctx.bump, value);
+    .show(
+        ctx.canvas,
+        ctx.text,
+        active_input,
+        ctx.theme,
+        ctx.bump,
+        value,
+    );
     resp.changed
 }
 
@@ -1623,7 +1621,11 @@ fn draw_field_widget(
             .show(
                 ctx.canvas,
                 ctx.text,
-                if dropdown.is_none() { ctx.input } else { &quiet },
+                if dropdown.is_none() {
+                    ctx.input
+                } else {
+                    &quiet
+                },
                 ctx.theme,
                 &mut checked,
             )
@@ -1855,7 +1857,12 @@ fn draw_ip_page(
                     ctx,
                     cols[0],
                     if ipv6 { "fd00::" } else { "10.0.0.0" },
-                    *focus == Some(FocusTarget::RouteCell { ipv6, row: r, col: 0 }),
+                    *focus
+                        == Some(FocusTarget::RouteCell {
+                            ipv6,
+                            row: r,
+                            col: 0,
+                        }),
                     !can_edit_routes,
                     &mut row.dest,
                 ) {
@@ -1865,7 +1872,12 @@ fn draw_ip_page(
                     ctx,
                     cols[1],
                     if ipv6 { "64" } else { "255.255.255.0" },
-                    *focus == Some(FocusTarget::RouteCell { ipv6, row: r, col: 1 }),
+                    *focus
+                        == Some(FocusTarget::RouteCell {
+                            ipv6,
+                            row: r,
+                            col: 1,
+                        }),
                     !can_edit_routes,
                     &mut row.mask,
                 ) {
@@ -1875,7 +1887,12 @@ fn draw_ip_page(
                     ctx,
                     cols[2],
                     if ipv6 { "::" } else { "192.168.1.1" },
-                    *focus == Some(FocusTarget::RouteCell { ipv6, row: r, col: 2 }),
+                    *focus
+                        == Some(FocusTarget::RouteCell {
+                            ipv6,
+                            row: r,
+                            col: 2,
+                        }),
                     !can_edit_routes,
                     &mut row.next_hop,
                 ) {
@@ -1885,7 +1902,12 @@ fn draw_ip_page(
                     ctx,
                     cols[3],
                     "",
-                    *focus == Some(FocusTarget::RouteCell { ipv6, row: r, col: 3 }),
+                    *focus
+                        == Some(FocusTarget::RouteCell {
+                            ipv6,
+                            row: r,
+                            col: 3,
+                        }),
                     !can_edit_routes,
                     &mut row.metric,
                 ) {
@@ -1944,7 +1966,10 @@ fn draw_ip_page(
 
         y += table_h + 14.0;
         for (key, label) in [
-            ("ignore-auto-routes", "Ignorar rutas obtenidas automáticamente"),
+            (
+                "ignore-auto-routes",
+                "Ignorar rutas obtenidas automáticamente",
+            ),
             (
                 "never-default",
                 "Usar esta conexión solo para recursos en su red",
@@ -1971,7 +1996,12 @@ fn draw_ip_page(
             ctx.text,
             ctx.input,
             ctx.theme,
-            UiRect::new(inner_x + inner_w - 100.0, panel.y + panel.h - 40.0, 100.0, 28.0),
+            UiRect::new(
+                inner_x + inner_w - 100.0,
+                panel.y + panel.h - 40.0,
+                100.0,
+                28.0,
+            ),
             "Aceptar",
             busy,
         ) {
@@ -2076,8 +2106,7 @@ fn draw_ip_page(
         let tbl = if ipv6 { &form.ipv6 } else { &form.ipv4 };
         (tbl.addrs_len, tbl.selected_addr, tbl.addrs_locked)
     };
-    let can_edit_addrs =
-        !busy && !addrs_locked && !addrs_disabled_by_method && dropdown.is_none();
+    let can_edit_addrs = !busy && !addrs_locked && !addrs_disabled_by_method && dropdown.is_none();
 
     if addrs_locked {
         ctx.canvas.draw_text(
@@ -2133,7 +2162,12 @@ fn draw_ip_page(
                 ctx,
                 cols[0],
                 if ipv6 { "2001:db8::1" } else { "192.168.1.10" },
-                *focus == Some(FocusTarget::AddrCell { ipv6, row: r, col: 0 }),
+                *focus
+                    == Some(FocusTarget::AddrCell {
+                        ipv6,
+                        row: r,
+                        col: 0,
+                    }),
                 !can_edit_addrs,
                 &mut row.address,
             ) {
@@ -2143,7 +2177,12 @@ fn draw_ip_page(
                 ctx,
                 cols[1],
                 if ipv6 { "64" } else { "255.255.255.0" },
-                *focus == Some(FocusTarget::AddrCell { ipv6, row: r, col: 1 }),
+                *focus
+                    == Some(FocusTarget::AddrCell {
+                        ipv6,
+                        row: r,
+                        col: 1,
+                    }),
                 !can_edit_addrs,
                 &mut row.mask,
             ) {
@@ -2153,7 +2192,12 @@ fn draw_ip_page(
                 ctx,
                 cols[2],
                 if ipv6 { "fe80::1" } else { "192.168.1.1" },
-                *focus == Some(FocusTarget::AddrCell { ipv6, row: r, col: 2 }),
+                *focus
+                    == Some(FocusTarget::AddrCell {
+                        ipv6,
+                        row: r,
+                        col: 2,
+                    }),
                 !can_edit_addrs,
                 &mut row.gateway,
             ) {
@@ -2169,8 +2213,7 @@ fn draw_ip_page(
         ctx.theme,
         UiRect::new(btn_x, y, btn_w, 28.0),
         "Añadir",
-        busy
-            || addrs_locked
+        busy || addrs_locked
             || addrs_disabled_by_method
             || addrs_len >= MAX_ADDR_ROWS
             || dropdown.is_some(),
@@ -2194,8 +2237,7 @@ fn draw_ip_page(
         ctx.theme,
         UiRect::new(btn_x, y + 36.0, btn_w, 28.0),
         "Eliminar",
-        busy
-            || addrs_locked
+        busy || addrs_locked
             || addrs_disabled_by_method
             || selected_addr.is_none()
             || dropdown.is_some(),
@@ -2672,8 +2714,7 @@ impl XdgAppHandler for Editor {
             let mut total_tab_w = 0.0f32;
             for section in &sections {
                 let label = section_tab_label(section);
-                let tw = ((label.chars().count() as f32) * ((theme.font_size - 1.0) * 0.56)
-                    + 20.0)
+                let tw = ((label.chars().count() as f32) * ((theme.font_size - 1.0) * 0.56) + 20.0)
                     .clamp(58.0, 146.0);
                 raw_widths.push(tw);
                 total_tab_w += tw;
@@ -2695,10 +2736,7 @@ impl XdgAppHandler for Editor {
                 let active_tab = self.section == i;
                 let hovered = tr.contains(input.pointer_pos.0, input.pointer_pos.1);
                 if active_tab {
-                    canvas.fill_rect(
-                        UiRect::new(tr.x, tr.y, tr.w, tr.h + 1.0),
-                        theme.bg_panel,
-                    );
+                    canvas.fill_rect(UiRect::new(tr.x, tr.y, tr.w, tr.h + 1.0), theme.bg_panel);
                     canvas.fill_rect(UiRect::new(tr.x, tr.y, tr.w, 1.0), theme.border);
                     canvas.fill_rect(UiRect::new(tr.x, tr.y, 1.0, tr.h), theme.border);
                     canvas.fill_rect(
@@ -2775,8 +2813,8 @@ impl XdgAppHandler for Editor {
                 if input.scroll_delta_y != 0.0
                     && panel.contains(input.pointer_pos.0, input.pointer_pos.1)
                 {
-                    self.scroll = (self.scroll as i32 + input.scroll_delta_y.signum() as i32)
-                        .max(0) as usize;
+                    self.scroll =
+                        (self.scroll as i32 + input.scroll_delta_y.signum() as i32).max(0) as usize;
                 }
                 self.scroll = self.scroll.min(count.saturating_sub(visible));
                 if input.key_tab {
@@ -2848,12 +2886,8 @@ impl XdgAppHandler for Editor {
                     );
                 }
                 if count > visible {
-                    let track = UiRect::new(
-                        panel.x + panel.w - 9.0,
-                        panel.y + 8.0,
-                        6.0,
-                        panel.h - 16.0,
-                    );
+                    let track =
+                        UiRect::new(panel.x + panel.w - 9.0, panel.y + 8.0, 6.0, panel.h - 16.0);
                     handle_scrollbar(
                         canvas,
                         input,
@@ -3143,7 +3177,12 @@ mod tests {
         let (tx, _requests) = mpsc::sync_channel(1);
         let (_updates, rx) = mpsc::sync_channel(1);
         let mut settings = new_settings("802-11-wireless").unwrap();
-        patch(&mut settings, spec("ipv4", "address-data"), "192.168.1.2/24").unwrap();
+        patch(
+            &mut settings,
+            spec("ipv4", "address-data"),
+            "192.168.1.2/24",
+        )
+        .unwrap();
         patch(
             &mut settings,
             spec("ipv4", "route-data"),

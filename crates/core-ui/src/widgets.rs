@@ -1823,9 +1823,9 @@ pub fn draw_fluent_menu_row(
         (false, false) => 10.0,
     };
     let hint_size = if row.compact { 10.0 } else { 10.5 };
-    let hint_width = row
-        .hint
-        .map_or(0.0, |h| (h.chars().count() as f32 * 6.4 + 12.0).clamp(40.0, 128.0));
+    let hint_width = row.hint.map_or(0.0, |h| {
+        (h.chars().count() as f32 * 6.4 + 12.0).clamp(40.0, 128.0)
+    });
     let right_reserve = if row.has_submenu {
         24.0
     } else if row.hint.is_some() {
@@ -1864,12 +1864,7 @@ pub fn draw_fluent_menu_row(
             colors.accent,
         );
     } else if let Some(hint) = row.hint {
-        let hint_r = UiRect::new(
-            rect.right() - hint_width - 10.0,
-            rect.y,
-            hint_width,
-            rect.h,
-        );
+        let hint_r = UiRect::new(rect.right() - hint_width - 10.0, rect.y, hint_width, rect.h);
         canvas.draw_text_aligned(
             text,
             hint,
@@ -2048,12 +2043,7 @@ impl<'a> PopupMenuWidget<'a> {
         for (idx, item) in self.items.iter().enumerate() {
             if item.is_separator {
                 canvas.fill_rect(
-                    UiRect::new(
-                        inner.x + 6.0,
-                        y + 4.0,
-                        (inner.w - 12.0).max(0.0),
-                        1.0,
-                    ),
+                    UiRect::new(inner.x + 6.0, y + 4.0, (inner.w - 12.0).max(0.0), 1.0),
                     theme.separator,
                 );
                 y += 8.0;

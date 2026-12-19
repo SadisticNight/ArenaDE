@@ -106,3 +106,7 @@ Las capturas locales de referencia, las compilaciones, las cachés y el composit
 ## Licencia
 
 El código propio se distribuye bajo MIT, según `Cargo.toml`; consulta [LICENSE](LICENSE). Las dependencias y los recursos de terceros conservan sus licencias y atribuciones. Las licencias incluidas de Fluent y `vendor/vt100` se mantienen en sus directorios. La declaración MIT del código no sustituye los derechos de marcas, iconos ni otros recursos de terceros.
+
+## VirtualBox en un anfitrión ArenaDE
+
+El instalador crea una copia de usuario de los lanzadores conocidos de VirtualBox y configura `QT_QPA_PLATFORM=xcb` para sus comandos de inicio. Guarda un respaldo de los lanzadores locales modificados. El ajuste se aplica al próximo inicio completo de VirtualBox. En la ventana de la VM, selecciona portapapeles compartido bidireccional para intercambiar texto.

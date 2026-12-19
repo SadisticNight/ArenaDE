@@ -1676,7 +1676,14 @@ pub fn bluetooth_connect_pan(
     paired: bool,
 ) -> zbus::Result<()> {
     if !paired {
-        let _ = dbus_call_void!(conn, "org.bluez", dev_path, "org.bluez.Device1", "Pair", &());
+        let _ = dbus_call_void!(
+            conn,
+            "org.bluez",
+            dev_path,
+            "org.bluez.Device1",
+            "Pair",
+            &()
+        );
     }
     let _ = dbus_call_void!(
         conn,

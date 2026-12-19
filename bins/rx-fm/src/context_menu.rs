@@ -635,7 +635,12 @@ impl XdgAppHandler for OpenWithWindow {
             return true;
         }
 
-        let list_r = UiRect::new(16.0, 64.0, (win_w - 32.0).max(40.0), (win_h - 130.0).max(40.0));
+        let list_r = UiRect::new(
+            16.0,
+            64.0,
+            (win_w - 32.0).max(40.0),
+            (win_h - 130.0).max(40.0),
+        );
         let row_h = 44.0;
         let visible_rows = (list_r.h / row_h).floor().max(1.0) as usize;
         let max_scroll = self.rows.len().saturating_sub(visible_rows);
@@ -725,24 +730,15 @@ impl XdgAppHandler for OpenWithWindow {
                         }
                     }
                     if let Some(app) = self.apps.get(app_idx) {
-                        let ic_r = UiRect::new(
-                            rr.x + 14.0,
-                            rr.y + (rr.h - 24.0) * 0.5,
-                            24.0,
-                            24.0,
-                        );
+                        let ic_r = UiRect::new(rr.x + 14.0, rr.y + (rr.h - 24.0) * 0.5, 24.0, 24.0);
                         if !self.icon_cache.draw_icon(
                             canvas,
                             app.icon.as_str(),
                             ic_r,
                             palette.text_primary,
                         ) {
-                            let fb_r = UiRect::new(
-                                rr.x + 18.0,
-                                rr.y + (rr.h - 16.0) * 0.5,
-                                16.0,
-                                16.0,
-                            );
+                            let fb_r =
+                                UiRect::new(rr.x + 18.0, rr.y + (rr.h - 16.0) * 0.5, 16.0, 16.0);
                             draw_fluent_icon(
                                 canvas,
                                 FluentIcon::Extensions,
@@ -884,11 +880,11 @@ pub(crate) fn is_executable_file(path: &std::path::Path) -> bool {
         Some(
             "txt" | "log" | "md" | "markdown" | "rst" | "ini" | "cfg" | "conf" | "json" | "xml"
             | "yaml" | "yml" | "toml" | "html" | "htm" | "css" | "csv" | "pdf" | "png" | "jpg"
-            | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" | "ai" | "eps" | "ps" | "psd"
-            | "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "mp4" | "m4v" | "mkv" | "webm"
-            | "avi" | "mov" | "zip" | "7z" | "tar" | "gz" | "tgz" | "xz" | "rar" | "doc"
-            | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "rs" | "py" | "js"
-            | "ts" | "tsx" | "jsx" | "c" | "h" | "cpp" | "hpp" | "go" | "java",
+            | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" | "ai" | "eps" | "ps" | "psd" | "mp3"
+            | "wav" | "ogg" | "flac" | "m4a" | "aac" | "mp4" | "m4v" | "mkv" | "webm" | "avi"
+            | "mov" | "zip" | "7z" | "tar" | "gz" | "tgz" | "xz" | "rar" | "doc" | "docx" | "xls"
+            | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "rs" | "py" | "js" | "ts" | "tsx" | "jsx"
+            | "c" | "h" | "cpp" | "hpp" | "go" | "java",
         ) => false,
         _ => (meta.permissions().mode() & 0o111) != 0,
     }
@@ -960,10 +956,7 @@ pub(crate) fn start_pin_desktop_path(path: &std::path::Path) -> Option<std::path
         .or_else(|| {
             std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
         })?;
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("app");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("app");
     let mut slug = String::with_capacity(stem.len().min(32));
     for ch in stem.chars().take(32) {
         if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
@@ -979,7 +972,9 @@ pub(crate) fn start_pin_desktop_path(path: &std::path::Path) -> Option<std::path
         hash ^= u64::from(*b);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    Some(data_home.join(format!("applications/arenade-pinned-{slug}-{hash:08x}.desktop")))
+    Some(data_home.join(format!(
+        "applications/arenade-pinned-{slug}-{hash:08x}.desktop"
+    )))
 }
 
 pub(crate) fn is_pinned_to_start(path: &std::path::Path) -> bool {
@@ -987,8 +982,8 @@ pub(crate) fn is_pinned_to_start(path: &std::path::Path) -> bool {
 }
 
 pub(crate) fn toggle_pin_to_start(path: &std::path::Path) -> Result<bool, String> {
-    let desktop_path =
-        start_pin_desktop_path(path).ok_or_else(|| "No se pudo resolver XDG_DATA_HOME".to_string())?;
+    let desktop_path = start_pin_desktop_path(path)
+        .ok_or_else(|| "No se pudo resolver XDG_DATA_HOME".to_string())?;
     if desktop_path.is_file() {
         std::fs::remove_file(&desktop_path).map_err(|e| e.to_string())?;
         return Ok(false);

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use core_arena::{ArenaVec, Bump, CycleArena, InlineStr};
 use core_ui::{
     ButtonVariant, ButtonWidget, ColorRgba, CursorIcon, InputState, RectWidget, ResizeEdge,
-    SurfaceCanvas, TextAlign, TextEngine, Theme, UiRect, WindowCommand,
+    SurfaceCanvas, TextAlign, TextEngine, TextInputWidget, Theme, UiRect, WindowCommand,
 };
 
 use crate::fs_ops::format_size_human;
@@ -1460,6 +1460,61 @@ impl FmApp {
             UiRect::new(bottom_r.x, bottom_r.y, bottom_r.w, 1.0),
             palette.divider,
         );
+
+        if self.save_file_name.is_some() {
+            let cancel_r = UiRect::new(bottom_r.right() - 92.0, bottom_r.y + 5.0, 84.0, bottom_r.h - 10.0);
+            let save_r = UiRect::new(cancel_r.x - 142.0, cancel_r.y, 134.0, cancel_r.h);
+            let name_r = UiRect::new(bottom_r.x + 12.0, cancel_r.y, (save_r.x - bottom_r.x - 24.0).max(40.0), cancel_r.h);
+            if input.pointer_just_pressed {
+                self.save_name_focused = name_r.contains(input.pointer_pos.0, input.pointer_pos.1);
+            }
+            if ui_input_blocked {
+                return true;
+            }
+            let name = self.save_file_name.as_mut().expect("save filename exists");
+            let previous = *name;
+            let response = TextInputWidget {
+                rect: name_r,
+                placeholder: "Nombre de archivo",
+                password_mode: false,
+                focused: self.save_name_focused,
+            }.show(canvas, text, input, theme, bump, name);
+            if name.as_str() != previous.as_str() {
+                self.overwrite_target = None;
+            }
+            let name = *name;
+            let valid = !name.as_str().trim().is_empty()
+                && Path::new(name.as_str()).file_name().is_some_and(|file| file == name.as_str())
+                && !matches!(name.as_str(), "." | "..");
+            let confirmed = self.overwrite_target.as_ref().is_some_and(|target| {
+                target.parent() == Some(self.tab().cwd.as_path())
+                    && target.file_name().is_some_and(|file| file == name.as_str())
+            });
+            if (ButtonWidget {
+                rect: save_r,
+                label: if confirmed { "Sobrescribir" } else { "Guardar" },
+                variant: ButtonVariant::Accent,
+                focused: false,
+                disabled: !valid || self.tab().location.is_virtual(),
+            }).show(canvas, text, input, theme).clicked || (response.submitted && valid && !self.tab().location.is_virtual()) {
+                let target = self.tab().cwd.join(name.as_str());
+                if target.is_dir() {
+                    self.set_status("El nombre corresponde a una carpeta");
+                } else if target.exists() && !confirmed {
+                    self.overwrite_target = Some(target);
+                    self.set_status("El archivo ya existe. Pulsa Sobrescribir para reemplazarlo");
+                } else if let Some(ref out) = self.picked_output {
+                    if let Ok(mut guard) = out.lock() {
+                        *guard = Some(target);
+                        return false;
+                    }
+                }
+            }
+            if ButtonWidget::new(cancel_r, "Cancelar").show(canvas, text, input, theme).clicked || input.key_escape {
+                return false;
+            }
+            return true;
+        }
 
         if self.pick_image_mode {
             let sel_entry = self.selected_entry();

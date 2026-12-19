@@ -333,9 +333,7 @@ fn init_cpu_static(cpu: &mut CpuMetrics) {
                         mhz_cnt += 1;
                     }
                 }
-                "flags"
-                    if val.split_whitespace().any(|f| f == "vmx" || f == "svm") =>
-                {
+                "flags" if val.split_whitespace().any(|f| f == "vmx" || f == "svm") => {
                     cpu.virtualization = true;
                 }
                 _ => {}

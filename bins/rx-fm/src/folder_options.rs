@@ -585,12 +585,7 @@ impl XdgAppHandler for FolderOptionsWindow {
                 cy += 346.0;
             }
             _ => {
-                let sec1 = UiRect::new(
-                    content_x,
-                    cy,
-                    content_w,
-                    126.0,
-                );
+                let sec1 = UiRect::new(content_x, cy, content_w, 126.0);
                 draw_section_card(
                     canvas,
                     text,

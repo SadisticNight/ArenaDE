@@ -1507,7 +1507,7 @@ impl Tab {
         tab
     }
 
-    fn settings_tab(settings: &WtSettings) -> Self {
+    fn settings_tab(settings: &WtSettings, terminal_text: &TextEngine) -> Self {
         let mut pane = Pane::new(
             0,
             None,
@@ -1527,7 +1527,7 @@ impl Tab {
             custom_title: None,
             tab_color: None,
             is_settings: true,
-            settings_ui: Some(SettingsUiState::from_settings(settings)),
+            settings_ui: Some(SettingsUiState::from_settings(settings, terminal_text)),
         }
     }
 
@@ -2019,7 +2019,8 @@ impl Terminal {
         if self.tabs.len() >= MAX_TABS {
             return;
         }
-        self.tabs.push(Tab::settings_tab(&self.settings));
+        self.tabs
+            .push(Tab::settings_tab(&self.settings, &self.terminal_text));
         self.active_tab = self.tabs.len() - 1;
         self.sync_title();
     }

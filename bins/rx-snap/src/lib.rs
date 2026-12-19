@@ -85,29 +85,70 @@ impl SnapZone {
 }
 
 const ZONE_LEFT: SnapZone = SnapZone::new(0, "arenade-snap-left", "C-A-S-W-F1", 59, [0, 0, 6, 12]);
-const ZONE_RIGHT: SnapZone = SnapZone::new(1, "arenade-snap-right", "C-A-S-W-F2", 60, [6, 0, 6, 12]);
+const ZONE_RIGHT: SnapZone =
+    SnapZone::new(1, "arenade-snap-right", "C-A-S-W-F2", 60, [6, 0, 6, 12]);
 const ZONE_LEFT_WIDE: SnapZone =
     SnapZone::new(2, "arenade-snap-left-wide", "C-A-S-W-F3", 61, [0, 0, 8, 12]);
-const ZONE_RIGHT_NARROW: SnapZone =
-    SnapZone::new(3, "arenade-snap-right-narrow", "C-A-S-W-F4", 62, [8, 0, 4, 12]);
+const ZONE_RIGHT_NARROW: SnapZone = SnapZone::new(
+    3,
+    "arenade-snap-right-narrow",
+    "C-A-S-W-F4",
+    62,
+    [8, 0, 4, 12],
+);
 const ZONE_TOP_RIGHT: SnapZone =
     SnapZone::new(4, "arenade-snap-top-right", "C-A-S-W-F5", 63, [6, 0, 6, 6]);
-const ZONE_BOTTOM_RIGHT: SnapZone =
-    SnapZone::new(5, "arenade-snap-bottom-right", "C-A-S-W-F6", 64, [6, 6, 6, 6]);
+const ZONE_BOTTOM_RIGHT: SnapZone = SnapZone::new(
+    5,
+    "arenade-snap-bottom-right",
+    "C-A-S-W-F6",
+    64,
+    [6, 6, 6, 6],
+);
 const ZONE_TOP_LEFT: SnapZone =
     SnapZone::new(6, "arenade-snap-top-left", "C-A-S-W-F7", 65, [0, 0, 6, 6]);
-const ZONE_BOTTOM_LEFT: SnapZone =
-    SnapZone::new(7, "arenade-snap-bottom-left", "C-A-S-W-F8", 66, [0, 6, 6, 6]);
-const ZONE_THIRD_LEFT: SnapZone =
-    SnapZone::new(8, "arenade-snap-third-left", "C-A-S-W-F9", 67, [0, 0, 4, 12]);
-const ZONE_THIRD_CENTER: SnapZone =
-    SnapZone::new(9, "arenade-snap-third-center", "C-A-S-W-F10", 68, [4, 0, 4, 12]);
-const ZONE_QUARTER_LEFT: SnapZone =
-    SnapZone::new(10, "arenade-snap-quarter-left", "C-A-S-W-F11", 87, [0, 0, 3, 12]);
-const ZONE_CENTER_WIDE: SnapZone =
-    SnapZone::new(11, "arenade-snap-center-wide", "C-A-S-W-F12", 88, [3, 0, 6, 12]);
-const ZONE_QUARTER_RIGHT: SnapZone =
-    SnapZone::new(12, "arenade-snap-quarter-right", "C-A-S-W-0", 11, [9, 0, 3, 12]);
+const ZONE_BOTTOM_LEFT: SnapZone = SnapZone::new(
+    7,
+    "arenade-snap-bottom-left",
+    "C-A-S-W-F8",
+    66,
+    [0, 6, 6, 6],
+);
+const ZONE_THIRD_LEFT: SnapZone = SnapZone::new(
+    8,
+    "arenade-snap-third-left",
+    "C-A-S-W-F9",
+    67,
+    [0, 0, 4, 12],
+);
+const ZONE_THIRD_CENTER: SnapZone = SnapZone::new(
+    9,
+    "arenade-snap-third-center",
+    "C-A-S-W-F10",
+    68,
+    [4, 0, 4, 12],
+);
+const ZONE_QUARTER_LEFT: SnapZone = SnapZone::new(
+    10,
+    "arenade-snap-quarter-left",
+    "C-A-S-W-F11",
+    87,
+    [0, 0, 3, 12],
+);
+const ZONE_CENTER_WIDE: SnapZone = SnapZone::new(
+    11,
+    "arenade-snap-center-wide",
+    "C-A-S-W-F12",
+    88,
+    [3, 0, 6, 12],
+);
+const ZONE_QUARTER_RIGHT: SnapZone = SnapZone::new(
+    12,
+    "arenade-snap-quarter-right",
+    "C-A-S-W-0",
+    11,
+    [9, 0, 3, 12],
+);
 
 const UNIQUE_ZONES: [SnapZone; 13] = [
     ZONE_LEFT,
@@ -153,7 +194,12 @@ const LAYOUTS: [&[SnapZone]; 8] = [
     &[ZONE_LEFT_WIDE, ZONE_RIGHT_NARROW],
     &[ZONE_THIRD_LEFT, ZONE_THIRD_CENTER, ZONE_RIGHT_NARROW],
     &[ZONE_LEFT, ZONE_TOP_RIGHT, ZONE_BOTTOM_RIGHT],
-    &[ZONE_TOP_LEFT, ZONE_TOP_RIGHT, ZONE_BOTTOM_LEFT, ZONE_BOTTOM_RIGHT],
+    &[
+        ZONE_TOP_LEFT,
+        ZONE_TOP_RIGHT,
+        ZONE_BOTTOM_LEFT,
+        ZONE_BOTTOM_RIGHT,
+    ],
     &[ZONE_QUARTER_LEFT, ZONE_CENTER_WIDE, ZONE_QUARTER_RIGHT],
 ];
 const TOTAL_PANES: usize = 21;
@@ -451,15 +497,18 @@ fn ensure_keybind_in_keyboard(xml: &str, key: &str, inner_xml: &str) -> String {
 /// Returns `Ok(true)` if the file was modified.
 pub fn sync_labwc_rc_xml(rc_path: &Path) -> Result<bool, String> {
     let existing = if rc_path.exists() {
-        std::fs::read_to_string(rc_path)
-            .map_err(|e| format!("read {}: {e}", rc_path.display()))?
+        std::fs::read_to_string(rc_path).map_err(|e| format!("read {}: {e}", rc_path.display()))?
     } else {
         String::from("<labwc_config>\n</labwc_config>\n")
     };
 
     let regions_block = render_regions_block();
     let mut updated = upsert_tag_block(&existing, "<regions>", "</regions>", &regions_block);
-    updated = ensure_keybind_in_keyboard(&updated, "W-z", "<action name=\"Execute\" command=\"rx-snap\"/>");
+    updated = ensure_keybind_in_keyboard(
+        &updated,
+        "W-z",
+        "<action name=\"Execute\" command=\"rx-snap\"/>",
+    );
     for zone in UNIQUE_ZONES {
         let action = format!(
             "<action name=\"SnapToRegion\" region=\"{}\"/>",
@@ -475,8 +524,7 @@ pub fn sync_labwc_rc_xml(rc_path: &Path) -> Result<bool, String> {
         return Ok(false);
     }
     if let Some(parent) = rc_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
     std::fs::write(rc_path, updated).map_err(|e| format!("write {}: {e}", rc_path.display()))?;
     Ok(true)
@@ -649,12 +697,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for VirtualKeyState {
         } = event
         {
             if interface == "wl_seat" && state.seat.is_none() {
-                state.seat = Some(registry.bind::<wl_seat::WlSeat, _, _>(
-                    name,
-                    version.min(1),
-                    qh,
-                    (),
-                ));
+                state.seat =
+                    Some(registry.bind::<wl_seat::WlSeat, _, _>(name, version.min(1), qh, ()));
             } else if interface == "zwp_virtual_keyboard_manager_v1" && state.vk_mgr.is_none() {
                 state.vk_mgr = Some(registry.bind::<ZwpVirtualKeyboardManagerV1, _, _>(
                     name,

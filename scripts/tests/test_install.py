@@ -28,7 +28,7 @@ class InstallTests(unittest.TestCase):
                         MOCK_ROOT=str(self.base / "system"),
                         MOCK_LOG=str(self.base / "calls"),
                         MOCK_REPO=str(self.repo))
-        for name in ("install.sh", "install-deps.sh"):
+        for name in ("install.sh", "install-deps.sh", "install-virtualbox-launcher.py"):
             target = self.repo / "scripts" / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / "scripts" / name, target)
@@ -40,7 +40,7 @@ class InstallTests(unittest.TestCase):
             self.write(f"assets/icons/{theme}/index.theme", "[Icon Theme]\nName=Fixture\n")
         for size in ("scalable", "32x32"):
             for name in ("rx-calc", "rx-settings", "rx-tasks", "arenade-cobre-recortes",
-                         "kali-nmap", "kali-zenmap-root"):
+                         "kali-nmap", "kali-zenmap-root", "chatgpt", "antigravity"):
                 self.write(f"assets/icons/ArenaDE-Cobre/{size}/apps/{name}.png", "fixture\n")
         for sound in range(1, 5):
             self.write(f"SONIDO-STARTUP/Retro_1990s_{sound}.wav", "fixture\n")
@@ -170,6 +170,24 @@ shutil.copy2(root / 'fixture-binary', root / 'target/release/arenade')
         config.write_text('[session]\nwindow_manager = "labwc"\n')
         self.run_install("--no-build", "--user-only")
         self.assertEqual(config.read_text(), '[session]\nwindow_manager = "labwc"\n')
+
+    def test_virtualbox_launcher_uses_xcb_and_is_idempotent(self):
+        applications = self.home / ".local/share/applications"
+        applications.mkdir(parents=True)
+        launcher = applications / "virtualbox.desktop"
+        original = ('[Desktop Entry]\nName=VirtualBox\n'
+                    'Exec=env QT_QPA_PLATFORM=wayland VirtualBox %U\n'
+                    'Icon=virtualbox\n[Desktop Action Manager]\nExec=VirtualBox --manager\n')
+        launcher.write_text(original)
+        self.run_install("--no-build", "--user-only")
+        updated = launcher.read_text()
+        self.assertIn("Exec=env QT_QPA_PLATFORM=xcb VirtualBox %U", updated)
+        self.assertIn("Exec=env QT_QPA_PLATFORM=xcb VirtualBox --manager", updated)
+        self.assertNotIn("QT_QPA_PLATFORM=wayland", updated)
+        backups = list((self.home / ".local/state/arenade/install-backups").glob("*/applications/virtualbox.desktop"))
+        self.assertIn(original, [path.read_text() for path in backups])
+        self.run_install("--no-build", "--user-only")
+        self.assertEqual(launcher.read_text(), updated)
 
     def test_theme_failure_is_reported_and_stops_registration(self):
         self.env["MOCK_THEME_FAILURE"] = "1"

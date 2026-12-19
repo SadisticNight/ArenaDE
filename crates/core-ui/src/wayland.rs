@@ -1981,7 +1981,7 @@ impl<A: XdgAppHandler + 'static> XdgRunner<A> {
                 crate::caption::Action::Close => {
                     self.ui.exit = self.app.close_requested();
                     self.ui.needs_redraw = true;
-                },
+                }
                 crate::caption::Action::Minimize => self.window.set_minimized(),
                 crate::caption::Action::Maximize => {
                     if self.is_maximized {
@@ -2750,10 +2750,10 @@ impl<A: XdgAppHandler + 'static> PointerHandler for XdgRunner<A> {
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
-        if let Some(ev) = events
-            .iter()
-            .find(|ev| matches!(ev.kind, PointerEventKind::Enter { .. }) && ev.surface == *self.window.wl_surface())
-        {
+        if let Some(ev) = events.iter().find(|ev| {
+            matches!(ev.kind, PointerEventKind::Enter { .. })
+                && ev.surface == *self.window.wl_surface()
+        }) {
             let wanted = if let Some(edge) = self.ui.caption.as_ref().and_then(|c| {
                 c.resize_edge(
                     ev.position.0,
@@ -2816,8 +2816,7 @@ impl<A: XdgAppHandler + 'static> PointerHandler for XdgRunner<A> {
         let was_dirty = self.ui.needs_redraw;
         let mut app_dirty = false;
         if let Some(caption) = self.ui.caption.as_mut().filter(|c| c.visible) {
-            let old_cap_hit =
-                caption.hit(caption.input.pointer_pos.0, caption.input.pointer_pos.1);
+            let old_cap_hit = caption.hit(caption.input.pointer_pos.0, caption.input.pointer_pos.1);
             let old_over_caption =
                 (0.0..crate::caption::HEIGHT as f32).contains(&caption.input.pointer_pos.1);
             let caption_dirty = apply_pointer_events_into(&mut caption.input, &surface, events);
@@ -2826,8 +2825,7 @@ impl<A: XdgAppHandler + 'static> PointerHandler for XdgRunner<A> {
                     event.surface == surface
                         && !matches!(event.kind, PointerEventKind::Motion { .. })
                 });
-            let new_cap_hit =
-                caption.hit(caption.input.pointer_pos.0, caption.input.pointer_pos.1);
+            let new_cap_hit = caption.hit(caption.input.pointer_pos.0, caption.input.pointer_pos.1);
             let new_over_caption =
                 (0.0..crate::caption::HEIGHT as f32).contains(&caption.input.pointer_pos.1);
             if edge_press.is_some() {
@@ -3650,7 +3648,12 @@ impl<A: LayerAppHandler + 'static> LayerRunner<A> {
                                 let rw = (rect.w.round() as i32).max(0);
                                 let rh = (rect.h.round() as i32).max(0);
                                 if rw > 0 && rh > 0 {
-                                    region.add(rect.x.round() as i32, rect.y.round() as i32, rw, rh);
+                                    region.add(
+                                        rect.x.round() as i32,
+                                        rect.y.round() as i32,
+                                        rw,
+                                        rh,
+                                    );
                                 }
                             }
                             blur.0.set_region(Some(region.wl_region()));

@@ -13,7 +13,7 @@ use core_arena::InlineStr;
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_output, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_surface,
 };
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, event_created_child};
+use wayland_client::{event_created_child, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols_wlr::gamma_control::v1::client::{
     zwlr_gamma_control_manager_v1::{self, ZwlrGammaControlManagerV1},
     zwlr_gamma_control_v1::{self, ZwlrGammaControlV1},
@@ -169,23 +169,22 @@ impl Dispatch<wl_registry::WlRegistry, ()> for GammaDispatchState {
         } = event
         {
             if interface == ZwlrGammaControlManagerV1::interface().name {
-                let mgr = registry.bind::<ZwlrGammaControlManagerV1, _, _>(
+                let mgr =
+                    registry.bind::<ZwlrGammaControlManagerV1, _, _>(name, version.min(1), qh, ());
+                state.manager = Some(mgr);
+            } else if interface == wl_compositor::WlCompositor::interface().name {
+                let comp = registry.bind::<wl_compositor::WlCompositor, _, _>(
                     name,
-                    version.min(1),
+                    version.min(6),
                     qh,
                     (),
                 );
-                state.manager = Some(mgr);
-            } else if interface == wl_compositor::WlCompositor::interface().name {
-                let comp =
-                    registry.bind::<wl_compositor::WlCompositor, _, _>(name, version.min(6), qh, ());
                 state.compositor = Some(comp);
             } else if interface == wl_shm::WlShm::interface().name {
                 let shm = registry.bind::<wl_shm::WlShm, _, _>(name, version.min(1), qh, ());
                 state.shm = Some(shm);
             } else if interface == ZwlrLayerShellV1::interface().name {
-                let shell =
-                    registry.bind::<ZwlrLayerShellV1, _, _>(name, version.min(4), qh, ());
+                let shell = registry.bind::<ZwlrLayerShellV1, _, _>(name, version.min(4), qh, ());
                 state.layer_shell = Some(shell);
             } else if interface == wl_output::WlOutput::interface().name {
                 let output =
@@ -432,7 +431,12 @@ impl WlrGammaState {
         }
     }
 
-    fn try_apply_gamma(&mut self, brightness_pct: u8, night_light: bool, color_filter: bool) -> bool {
+    fn try_apply_gamma(
+        &mut self,
+        brightness_pct: u8,
+        night_light: bool,
+        color_filter: bool,
+    ) -> bool {
         let Some(manager) = self.state.manager.clone() else {
             return false;
         };
@@ -472,7 +476,12 @@ impl WlrGammaState {
         if self.queue.roundtrip(&mut self.state).is_err() {
             return false;
         }
-        applied_any && self.state.outputs.iter().any(|o| !o.failed && o.control.is_some())
+        applied_any
+            && self
+                .state
+                .outputs
+                .iter()
+                .any(|o| !o.failed && o.control.is_some())
     }
 
     fn apply_overlay(&mut self, pixel: u32) -> bool {
@@ -499,7 +508,8 @@ impl WlrGammaState {
                     &qh,
                     idx,
                 );
-                layer_surface.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
+                layer_surface
+                    .set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
                 layer_surface.set_exclusive_zone(-1);
                 layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
                 surface.commit();
@@ -670,12 +680,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for OutputMgrState {
         } = event
         {
             if interface == ZwlrOutputManagerV1::interface().name {
-                let mgr = registry.bind::<ZwlrOutputManagerV1, _, _>(
-                    name,
-                    version.min(4),
-                    qh,
-                    (),
-                );
+                let mgr = registry.bind::<ZwlrOutputManagerV1, _, _>(name, version.min(4), qh, ());
                 state.manager = Some(mgr);
             }
         }

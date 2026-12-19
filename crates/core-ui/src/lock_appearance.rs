@@ -439,10 +439,8 @@ mod tests {
     #[test]
     fn greeter_sync_writes_0644_assets_loads_and_clears() {
         let seq = SYNC_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "arenade-greeter-test-{}-{seq}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("arenade-greeter-test-{}-{seq}", std::process::id()));
         let greeter_dir = root.join("greeter");
         let src_dir = root.join("src");
         fs::create_dir_all(&greeter_dir).unwrap();

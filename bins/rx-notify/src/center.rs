@@ -332,19 +332,28 @@ impl ActionCenterApp {
     fn draw_triangle_up(c: &mut SurfaceCanvas, cx: f32, cy: f32, color: ColorRgba) {
         for row in 0..5 {
             let w = (row * 2 + 1) as f32;
-            c.fill_rect(UiRect::new(cx - w * 0.5, cy - 2.0 + row as f32, w, 1.0), color);
+            c.fill_rect(
+                UiRect::new(cx - w * 0.5, cy - 2.0 + row as f32, w, 1.0),
+                color,
+            );
         }
     }
     fn draw_triangle_down(c: &mut SurfaceCanvas, cx: f32, cy: f32, color: ColorRgba) {
         for row in 0..5 {
             let w = ((4 - row) * 2 + 1) as f32;
-            c.fill_rect(UiRect::new(cx - w * 0.5, cy - 2.0 + row as f32, w, 1.0), color);
+            c.fill_rect(
+                UiRect::new(cx - w * 0.5, cy - 2.0 + row as f32, w, 1.0),
+                color,
+            );
         }
     }
     fn draw_triangle_right(c: &mut SurfaceCanvas, cx: f32, cy: f32, color: ColorRgba) {
         for col in 0..5 {
             let h = ((4 - col) * 2 + 1) as f32;
-            c.fill_rect(UiRect::new(cx - 2.0 + col as f32, cy - h * 0.5, 1.0, h), color);
+            c.fill_rect(
+                UiRect::new(cx - 2.0 + col as f32, cy - h * 0.5, 1.0, h),
+                color,
+            );
         }
     }
     fn label_color(
@@ -383,20 +392,21 @@ impl ActionCenterApp {
         boxed: bool,
         tint: ColorRgba,
     ) -> bool {
-        let hovered = r.contains(input.pointer_pos.0, input.pointer_pos.1) || self.keyboard_focus == id;
+        let hovered =
+            r.contains(input.pointer_pos.0, input.pointer_pos.1) || self.keyboard_focus == id;
         if boxed {
-            let fill = if hovered { theme.bg_hover } else { theme.bg_widget };
+            let fill = if hovered {
+                theme.bg_hover
+            } else {
+                theme.bg_widget
+            };
             c.fill_rounded_rect(r, 4.0, fill);
             c.stroke_rounded_rect(r, 4.0, 1.0, theme.border);
         } else if hovered {
             c.fill_rounded_rect(r, 4.0, theme.bg_hover);
         }
-        self.icons.draw_monochrome_icon(
-            c,
-            self.fluent[icon].as_str(),
-            r.inset(6.0),
-            tint,
-        );
+        self.icons
+            .draw_monochrome_icon(c, self.fluent[icon].as_str(), r.inset(6.0), tint);
         self.hit(r, input, id)
     }
     fn change_month(&mut self, step: i32) {
@@ -465,7 +475,10 @@ impl ActionCenterApp {
             self.expanded = !self.expanded;
             return;
         }
-        c.fill_rect(UiRect::new(r.x + 1.0, r.y + 46.0, r.w - 2.0, 1.0), theme.border);
+        c.fill_rect(
+            UiRect::new(r.x + 1.0, r.y + 46.0, r.w - 2.0, 1.0),
+            theme.border,
+        );
         if self.expanded {
             let decade = (self.year / 10) * 10;
             let title = match self.calendar_view {
@@ -498,11 +511,15 @@ impl ActionCenterApp {
                 };
             }
             let up_r = UiRect::new(r.x + r.w - 76.0, r.y + 54.0, 28.0, 28.0);
-            if up_r.contains(input.pointer_pos.0, input.pointer_pos.1) || self.keyboard_focus == 4
-            {
+            if up_r.contains(input.pointer_pos.0, input.pointer_pos.1) || self.keyboard_focus == 4 {
                 c.fill_rounded_rect(up_r, 4.0, theme.bg_hover);
             }
-            Self::draw_triangle_up(c, up_r.x + up_r.w * 0.5, up_r.y + up_r.h * 0.5, theme.text_primary);
+            Self::draw_triangle_up(
+                c,
+                up_r.x + up_r.w * 0.5,
+                up_r.y + up_r.h * 0.5,
+                theme.text_primary,
+            );
             if self.hit(up_r, input, 4) {
                 match self.calendar_view {
                     CalendarView::Days => self.change_month(-1),
@@ -511,11 +528,15 @@ impl ActionCenterApp {
                 }
             }
             let dn_r = UiRect::new(r.x + r.w - 42.0, r.y + 54.0, 28.0, 28.0);
-            if dn_r.contains(input.pointer_pos.0, input.pointer_pos.1) || self.keyboard_focus == 5
-            {
+            if dn_r.contains(input.pointer_pos.0, input.pointer_pos.1) || self.keyboard_focus == 5 {
                 c.fill_rounded_rect(dn_r, 4.0, theme.bg_hover);
             }
-            Self::draw_triangle_down(c, dn_r.x + dn_r.w * 0.5, dn_r.y + dn_r.h * 0.5, theme.text_primary);
+            Self::draw_triangle_down(
+                c,
+                dn_r.x + dn_r.w * 0.5,
+                dn_r.y + dn_r.h * 0.5,
+                theme.text_primary,
+            );
             if self.hit(dn_r, input, 5) {
                 match self.calendar_view {
                     CalendarView::Days => self.change_month(1),
@@ -700,7 +721,10 @@ impl ActionCenterApp {
             UiRect::new(r.x + 1.0, fy, r.w - 2.0, r.h - (fy - r.y) - 1.0),
             ColorRgba::rgba(0, 0, 0, 28),
         );
-        c.fill_rect(UiRect::new(r.x + 1.0, fy - 1.0, r.w - 2.0, 1.0), theme.border);
+        c.fill_rect(
+            UiRect::new(r.x + 1.0, fy - 1.0, r.w - 2.0, 1.0),
+            theme.border,
+        );
         let active = self.focus_end.is_some();
         if self.icon_button(
             c,
@@ -738,7 +762,8 @@ impl ActionCenterApp {
         }
         let remaining = self.focus_end.map(|end| end.saturating_sub(unix_now()));
         if let Some(seconds) = remaining {
-            let label = CycleArena::alloc_fmt(b, format_args!("{}:{:02}", seconds / 60, seconds % 60));
+            let label =
+                CycleArena::alloc_fmt(b, format_args!("{}:{:02}", seconds / 60, seconds % 60));
             c.draw_text_aligned_bold(
                 t,
                 label,
@@ -770,8 +795,8 @@ impl ActionCenterApp {
             );
         }
         let button = UiRect::new(r.x + r.w - 144.0, fy + 8.0, 128.0, 30.0);
-        let btn_hov = button.contains(input.pointer_pos.0, input.pointer_pos.1)
-            || self.keyboard_focus == 8;
+        let btn_hov =
+            button.contains(input.pointer_pos.0, input.pointer_pos.1) || self.keyboard_focus == 8;
         c.fill_rounded_rect(
             button,
             4.0,
@@ -1009,7 +1034,12 @@ impl LayerAppHandler for ActionCenterApp {
     }
     fn blur_region_rect(&self, width: u32, height: u32) -> Option<UiRect> {
         let nr = self.notifications_rect(width as f32, height as f32);
-        Some(UiRect::new(0.0, nr.y, width as f32, (height as f32 - nr.y).max(0.0)))
+        Some(UiRect::new(
+            0.0,
+            nr.y,
+            width as f32,
+            (height as f32 - nr.y).max(0.0),
+        ))
     }
     fn frame(
         &mut self,
@@ -1081,8 +1111,8 @@ impl LayerAppHandler for ActionCenterApp {
         }
         let clear = UiRect::new(nx + w - 104.0, ny + 12.0, 88.0, 28.0);
         if !self.history.is_empty() {
-            let clear_hov =
-                clear.contains(input.pointer_pos.0, input.pointer_pos.1) || self.keyboard_focus == 1;
+            let clear_hov = clear.contains(input.pointer_pos.0, input.pointer_pos.1)
+                || self.keyboard_focus == 1;
             c.fill_rounded_rect(
                 clear,
                 4.0,
@@ -1203,7 +1233,8 @@ impl LayerAppHandler for ActionCenterApp {
             } else {
                 0.0
             };
-            let card_h = 54.0 + body_h + if image_h > 0.0 { image_h + 8.0 } else { 0.0 } + btn_h + 10.0;
+            let card_h =
+                54.0 + body_h + if image_h > 0.0 { image_h + 8.0 } else { 0.0 } + btn_h + 10.0;
             if y + header_h + card_h > bottom {
                 overflow = true;
                 break;
@@ -1457,7 +1488,12 @@ impl LayerAppHandler for ActionCenterApp {
                 "No molestar: desactivado"
             };
             let tip_w = 164.0;
-            let tip_r = UiRect::new((dnd.x + dnd.w - tip_w).max(nx + 8.0), dnd.y + 34.0, tip_w, 26.0);
+            let tip_r = UiRect::new(
+                (dnd.x + dnd.w - tip_w).max(nx + 8.0),
+                dnd.y + 34.0,
+                tip_w,
+                26.0,
+            );
             c.fill_rounded_rect(tip_r, 4.0, theme.bg_panel);
             c.stroke_rounded_rect(tip_r, 4.0, 1.0, theme.border);
             c.draw_text_system_sans(

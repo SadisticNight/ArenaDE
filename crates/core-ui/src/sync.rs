@@ -148,7 +148,11 @@ gtk-cursor-theme-size = {cursor_size}\n"
 /// Synchronizes `org.gnome.desktop.interface` `color-scheme` and `gtk-theme` via `gsettings`
 /// so `xdg-desktop-portal`, GTK 4/libadwaita, and Electron/browser apps follow the active mode.
 pub fn sync_gsettings_theme(gtk_theme: &str, is_dark: bool) {
-    let color_scheme = if is_dark { "prefer-dark" } else { "prefer-light" };
+    let color_scheme = if is_dark {
+        "prefer-dark"
+    } else {
+        "prefer-light"
+    };
     let _ = Command::new("gsettings")
         .args([
             "set",

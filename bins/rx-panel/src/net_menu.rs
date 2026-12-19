@@ -1185,7 +1185,8 @@ fn worker(actions: mpsc::Receiver<Action>, updates: mpsc::SyncSender<Snapshot>) 
             }
             Action::Deactivate(active_path) => {
                 if let Ok(a) = OwnedObjectPath::try_from(active_path.as_str()) {
-                    let _ = dbus_call_void!(&conn, NM_PATH, NM_IFACE, "DeactivateConnection", &(a,));
+                    let _ =
+                        dbus_call_void!(&conn, NM_PATH, NM_IFACE, "DeactivateConnection", &(a,));
                 }
             }
             Action::ToggleNetworking(enabled) => {
@@ -1271,13 +1272,8 @@ fn read_snapshot(conn: &Connection) -> Snapshot {
     );
     if let Ok(conns) = conns_res {
         for cpath in conns {
-            let map_res: zbus::Result<HashMap<String, HashMap<String, OwnedValue>>> = dbus_call!(
-                conn,
-                cpath.as_str(),
-                NM_CONN_IFACE,
-                "GetSettings",
-                &()
-            );
+            let map_res: zbus::Result<HashMap<String, HashMap<String, OwnedValue>>> =
+                dbus_call!(conn, cpath.as_str(), NM_CONN_IFACE, "GetSettings", &());
             let Ok(map) = map_res else {
                 continue;
             };

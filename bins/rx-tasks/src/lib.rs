@@ -100,9 +100,7 @@ impl TasksApp {
             ResourceId::Memory => 1,
             ResourceId::Disk(i) => 2 + i,
             ResourceId::Net(i) => 2 + self.telemetry.disks.len() + i,
-            ResourceId::Gpu(i) => {
-                2 + self.telemetry.disks.len() + self.telemetry.nets.len() + i
-            }
+            ResourceId::Gpu(i) => 2 + self.telemetry.disks.len() + self.telemetry.nets.len() + i,
         }
     }
 }
@@ -360,7 +358,14 @@ fn draw_cpu_detail(
     let chart_h = (r.h - 215.0).max(160.0);
     let chart_r = UiRect::new(r.x, r.y + 50.0, r.w, chart_h);
     draw_chart_frame(canvas, chart_r, 12, 8);
-    canvas.draw_area_series(chart_r, &cpu.history, 100.0, COL_CPU_FILL, COL_CPU_STROKE, 1.8);
+    canvas.draw_area_series(
+        chart_r,
+        &cpu.history,
+        100.0,
+        COL_CPU_FILL,
+        COL_CPU_STROKE,
+        1.8,
+    );
 
     let axis_y = chart_r.bottom() + 4.0;
     canvas.draw_text_aligned(
@@ -392,7 +397,15 @@ fn draw_cpu_detail(
     draw_kv_big(canvas, text, r.x, sy, 82.0, "Uso", uso_s);
     draw_kv_big(canvas, text, r.x + 88.0, sy, 120.0, "Velocidad", ghz_s);
     draw_kv_big(canvas, text, r.x, sy + 44.0, 82.0, "Procesos", proc_s);
-    draw_kv_big(canvas, text, r.x + 88.0, sy + 44.0, 96.0, "Subprocesos", thr_s);
+    draw_kv_big(
+        canvas,
+        text,
+        r.x + 88.0,
+        sy + 44.0,
+        96.0,
+        "Subprocesos",
+        thr_s,
+    );
     draw_kv_big(canvas, text, r.x, sy + 88.0, 180.0, "Tiempo activo", up_s);
 
     let rx = r.x + 250.0;
@@ -405,14 +418,70 @@ fn draw_cpu_detail(
     } else {
         "Deshabilitado"
     };
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy, 265.0, 16.0), 145.0, "Velocidad de base:", base_s);
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 18.0, 265.0, 16.0), 145.0, "Sockets:", sock_s);
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 36.0, 265.0, 16.0), 145.0, "Núcleos:", core_s);
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 54.0, 265.0, 16.0), 145.0, "Procesadores lógicos:", log_s);
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 72.0, 265.0, 16.0), 145.0, "Virtualización:", virt_s);
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 90.0, 265.0, 16.0), 145.0, "Caché L1:", cpu.l1_cache.as_str());
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 108.0, 265.0, 16.0), 145.0, "Caché L2:", cpu.l2_cache.as_str());
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 126.0, 265.0, 16.0), 145.0, "Caché L3:", cpu.l3_cache.as_str());
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy, 265.0, 16.0),
+        145.0,
+        "Velocidad de base:",
+        base_s,
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 18.0, 265.0, 16.0),
+        145.0,
+        "Sockets:",
+        sock_s,
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 36.0, 265.0, 16.0),
+        145.0,
+        "Núcleos:",
+        core_s,
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 54.0, 265.0, 16.0),
+        145.0,
+        "Procesadores lógicos:",
+        log_s,
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 72.0, 265.0, 16.0),
+        145.0,
+        "Virtualización:",
+        virt_s,
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 90.0, 265.0, 16.0),
+        145.0,
+        "Caché L1:",
+        cpu.l1_cache.as_str(),
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 108.0, 265.0, 16.0),
+        145.0,
+        "Caché L2:",
+        cpu.l2_cache.as_str(),
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 126.0, 265.0, 16.0),
+        145.0,
+        "Caché L3:",
+        cpu.l3_cache.as_str(),
+    );
 }
 
 fn draw_mem_detail(
@@ -464,7 +533,14 @@ fn draw_mem_detail(
     let chart_h = (r.h - 255.0).max(140.0);
     let chart_r = UiRect::new(r.x, r.y + 50.0, r.w, chart_h);
     draw_chart_frame(canvas, chart_r, 12, 8);
-    canvas.draw_area_series(chart_r, &mem.history, 100.0, COL_MEM_FILL, COL_MEM_STROKE, 1.8);
+    canvas.draw_area_series(
+        chart_r,
+        &mem.history,
+        100.0,
+        COL_MEM_FILL,
+        COL_MEM_STROKE,
+        1.8,
+    );
 
     let axis_y = chart_r.bottom() + 4.0;
     canvas.draw_text_aligned(
@@ -551,14 +627,50 @@ fn draw_mem_detail(
     draw_kv_big(canvas, text, r.x, sy, 125.0, "En uso", used_s);
     draw_kv_big(canvas, text, r.x + 132.0, sy, 125.0, "Disponible", avail_s);
     draw_kv_big(canvas, text, r.x, sy + 44.0, 145.0, "Confirmada", comm_s);
-    draw_kv_big(canvas, text, r.x + 152.0, sy + 44.0, 125.0, "En caché", cached_s);
+    draw_kv_big(
+        canvas,
+        text,
+        r.x + 152.0,
+        sy + 44.0,
+        125.0,
+        "En caché",
+        cached_s,
+    );
     draw_kv_big(canvas, text, r.x, sy + 88.0, 160.0, "Swap", swap_s);
 
     let rx = r.x + 310.0;
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy, 260.0, 16.0), 130.0, "Total física:", tot_s);
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 18.0, 260.0, 16.0), 130.0, "Buffers:", buf_s);
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 36.0, 260.0, 16.0), 130.0, "Slab kernel:", slab_s);
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 54.0, 260.0, 16.0), 130.0, "Memoria activa:", act_s);
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy, 260.0, 16.0),
+        130.0,
+        "Total física:",
+        tot_s,
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 18.0, 260.0, 16.0),
+        130.0,
+        "Buffers:",
+        buf_s,
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 36.0, 260.0, 16.0),
+        130.0,
+        "Slab kernel:",
+        slab_s,
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 54.0, 260.0, 16.0),
+        130.0,
+        "Memoria activa:",
+        act_s,
+    );
 }
 
 fn draw_disk_detail(
@@ -632,7 +744,10 @@ fn draw_disk_detail(
     );
 
     let xfer_lbl_y = ax1_y + 18.0;
-    let xfer_ceil = nice_ceiling(slice_max(&disk.read_history, &disk.write_history), 100.0 * 1024.0);
+    let xfer_ceil = nice_ceiling(
+        slice_max(&disk.read_history, &disk.write_history),
+        100.0 * 1024.0,
+    );
     let ceil_s = fmt_bytes_rate_in(xfer_ceil, bump);
     canvas.draw_text_aligned(
         text,
@@ -673,13 +788,51 @@ fn draw_disk_detail(
     let cap_s = fmt_bytes_cap_in(disk.capacity_bytes, bump);
 
     draw_kv_big(canvas, text, r.x, sy, 125.0, "Tiempo de actividad", act_s);
-    draw_kv_big(canvas, text, r.x + 135.0, sy, 155.0, "Tiempo promedio de resp.", resp_s);
-    draw_kv_big(canvas, text, r.x, sy + 44.0, 125.0, "Velocidad de lectura", r_s);
-    draw_kv_big(canvas, text, r.x + 135.0, sy + 44.0, 155.0, "Velocidad de escritura", w_s);
+    draw_kv_big(
+        canvas,
+        text,
+        r.x + 135.0,
+        sy,
+        155.0,
+        "Tiempo promedio de resp.",
+        resp_s,
+    );
+    draw_kv_big(
+        canvas,
+        text,
+        r.x,
+        sy + 44.0,
+        125.0,
+        "Velocidad de lectura",
+        r_s,
+    );
+    draw_kv_big(
+        canvas,
+        text,
+        r.x + 135.0,
+        sy + 44.0,
+        155.0,
+        "Velocidad de escritura",
+        w_s,
+    );
 
     let rx = r.x + 310.0;
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy, 280.0, 16.0), 130.0, "Capacidad:", cap_s);
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 18.0, 280.0, 16.0), 130.0, "Dispositivo:", disk.dev.as_str());
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy, 280.0, 16.0),
+        130.0,
+        "Capacidad:",
+        cap_s,
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 18.0, 280.0, 16.0),
+        130.0,
+        "Dispositivo:",
+        disk.dev.as_str(),
+    );
     draw_kv_pair(
         canvas,
         text,
@@ -688,7 +841,14 @@ fn draw_disk_detail(
         "Disco del sistema:",
         if disk.is_system { "Sí" } else { "No" },
     );
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 54.0, 280.0, 16.0), 130.0, "Tipo:", disk.kind.as_str());
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 54.0, 280.0, 16.0),
+        130.0,
+        "Tipo:",
+        disk.kind.as_str(),
+    );
 }
 
 fn draw_net_detail(
@@ -783,11 +943,46 @@ fn draw_net_detail(
 
     let rx = r.x + 190.0;
     let rw = (r.w - 195.0).max(285.0);
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy, rw, 16.0), 145.0, "Nombre del adaptador:", net.iface.as_str());
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 18.0, rw, 16.0), 145.0, "Tipo de conexión:", net.conn_type.as_str());
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 36.0, rw, 16.0), 145.0, "Estado:", net.operstate.as_str());
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 54.0, rw, 16.0), 145.0, "Dirección IPv4:", net.ipv4.as_str());
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 72.0, rw, 16.0), 145.0, "Dirección IPv6:", net.ipv6.as_str());
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy, rw, 16.0),
+        145.0,
+        "Nombre del adaptador:",
+        net.iface.as_str(),
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 18.0, rw, 16.0),
+        145.0,
+        "Tipo de conexión:",
+        net.conn_type.as_str(),
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 36.0, rw, 16.0),
+        145.0,
+        "Estado:",
+        net.operstate.as_str(),
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 54.0, rw, 16.0),
+        145.0,
+        "Dirección IPv4:",
+        net.ipv4.as_str(),
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 72.0, rw, 16.0),
+        145.0,
+        "Dirección IPv6:",
+        net.ipv6.as_str(),
+    );
 }
 
 fn draw_gpu_mini_chart(
@@ -978,15 +1173,60 @@ fn draw_gpu_detail(
     };
 
     draw_kv_big(canvas, text, r.x, sy, 90.0, "Uso", uso_s);
-    draw_kv_big(canvas, text, r.x + 100.0, sy, 155.0, "Memoria dedicada", vram_s);
-    draw_kv_big(canvas, text, r.x, sy + 42.0, 155.0, "Memoria compartida", sh_s);
-    draw_kv_big(canvas, text, r.x + 165.0, sy + 42.0, 90.0, "Temperatura", temp_s);
+    draw_kv_big(
+        canvas,
+        text,
+        r.x + 100.0,
+        sy,
+        155.0,
+        "Memoria dedicada",
+        vram_s,
+    );
+    draw_kv_big(
+        canvas,
+        text,
+        r.x,
+        sy + 42.0,
+        155.0,
+        "Memoria compartida",
+        sh_s,
+    );
+    draw_kv_big(
+        canvas,
+        text,
+        r.x + 165.0,
+        sy + 42.0,
+        90.0,
+        "Temperatura",
+        temp_s,
+    );
 
     let rx = r.x + 275.0;
     let rw = (r.w - 280.0).max(235.0);
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy, rw, 16.0), 115.0, "Controlador:", gpu.driver.as_str());
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 18.0, rw, 16.0), 115.0, "Ubicación física:", gpu.pci_slot.as_str());
-    draw_kv_pair(canvas, text, UiRect::new(rx, sy + 36.0, rw, 16.0), 115.0, "Modelo:", gpu.name.as_str());
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy, rw, 16.0),
+        115.0,
+        "Controlador:",
+        gpu.driver.as_str(),
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 18.0, rw, 16.0),
+        115.0,
+        "Ubicación física:",
+        gpu.pci_slot.as_str(),
+    );
+    draw_kv_pair(
+        canvas,
+        text,
+        UiRect::new(rx, sy + 36.0, rw, 16.0),
+        115.0,
+        "Modelo:",
+        gpu.name.as_str(),
+    );
 }
 
 impl XdgAppHandler for TasksApp {
@@ -1078,7 +1318,8 @@ impl XdgAppHandler for TasksApp {
         let card_step = 60.0;
         let content_h = total_items as f32 * card_step + 12.0;
         let max_scroll = (content_h - side_r.h).max(0.0);
-        if side_r.contains(input.pointer_pos.0, input.pointer_pos.1) && input.scroll_delta_y != 0.0 {
+        if side_r.contains(input.pointer_pos.0, input.pointer_pos.1) && input.scroll_delta_y != 0.0
+        {
             self.sidebar_scroll =
                 (self.sidebar_scroll + input.scroll_delta_y * 28.0).clamp(0.0, max_scroll);
         } else {
@@ -1154,8 +1395,10 @@ impl XdgAppHandler for TasksApp {
                 }
                 ResourceId::Disk(di) => {
                     let d = &self.telemetry.disks[di];
-                    let t_s =
-                        CycleArena::alloc_fmt(bump, format_args!("Disco {di} ({})", d.dev.as_str()));
+                    let t_s = CycleArena::alloc_fmt(
+                        bump,
+                        format_args!("Disco {di} ({})", d.dev.as_str()),
+                    );
                     let l2 = CycleArena::alloc_fmt(bump, format_args!("{:.0}%", d.active_pct));
                     draw_sidebar_card(
                         canvas,
@@ -1206,9 +1449,10 @@ impl XdgAppHandler for TasksApp {
                     let g = &self.telemetry.gpus[gi];
                     let t_s = CycleArena::alloc_fmt(bump, format_args!("GPU {gi}"));
                     let l2 = match g.temp_c {
-                        Some(tc) => {
-                            CycleArena::alloc_fmt(bump, format_args!("{:.0}% ({tc} °C)", g.busy_pct))
-                        }
+                        Some(tc) => CycleArena::alloc_fmt(
+                            bump,
+                            format_args!("{:.0}% ({tc} °C)", g.busy_pct),
+                        ),
                         None => CycleArena::alloc_fmt(bump, format_args!("{:.0}%", g.busy_pct)),
                     };
                     draw_sidebar_card(
@@ -1315,7 +1559,8 @@ mod tests {
         assert_eq!(mem.used_kb, 10_000_000);
 
         let (dname, ios, rs, ws, io_ms, w_ms) =
-            metrics::parse_diskstats_line("   8       0 sda 10 0 100 20 5 0 40 10 0 15 30").unwrap();
+            metrics::parse_diskstats_line("   8       0 sda 10 0 100 20 5 0 40 10 0 15 30")
+                .unwrap();
         assert_eq!(dname, "sda");
         assert_eq!(ios, 15);
         assert_eq!(rs, 100);

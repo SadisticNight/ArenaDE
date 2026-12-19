@@ -578,9 +578,7 @@ impl FmOptions {
         let config = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))
-            })?;
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
         Some(config.join("arenade/rx-fm-options.conf"))
     }
 
@@ -635,8 +633,8 @@ impl FmOptions {
 
     pub fn save(&self) -> Result<(), String> {
         use std::io::Write;
-        let path = Self::config_path()
-            .ok_or_else(|| "No se pudo resolver XDG_CONFIG_HOME".to_string())?;
+        let path =
+            Self::config_path().ok_or_else(|| "No se pudo resolver XDG_CONFIG_HOME".to_string())?;
         let parent = path.parent().ok_or("Ruta sin directorio")?;
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         let mut pending = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;

@@ -63,8 +63,8 @@ pub use widgets::{
     ContextMenuItem, DropdownResponse, DropdownWidget, FluentMenuColors, FluentMenuRow, ListItem,
     ListResponse, ListScrollState, ListWidget, Orientation, PopupMenuResponse, PopupMenuWidget,
     RadioWidget, RectWidget, ScrollbarResponse, ScrollbarWidget, SeparatorWidget, SliderResponse,
-    SliderWidget, TabBarResponse, TabBarWidget, TextInputResponse, TextInputWidget,
-    ToggleResponse, ToggleSwitchWidget, TooltipWidget,
+    SliderWidget, TabBarResponse, TabBarWidget, TextInputResponse, TextInputWidget, ToggleResponse,
+    ToggleSwitchWidget, TooltipWidget,
 };
 
 /// Queries `(available_bytes, total_bytes)` for the filesystem containing `path` using safe `statvfs`.

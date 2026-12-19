@@ -89,9 +89,7 @@ impl LayerAppHandler for PinApp {
                 let _ = crate::copy_png_to_clipboard(&self.path);
             }
         }
-        if !input.mod_ctrl
-            && !input.mod_alt
-            && input.typed_text.as_str().eq_ignore_ascii_case("t")
+        if !input.mod_ctrl && !input.mod_alt && input.typed_text.as_str().eq_ignore_ascii_case("t")
         {
             self.toggle_ocr();
         }
@@ -159,12 +157,7 @@ impl LayerAppHandler for PinApp {
             let mut copied_txt: Option<String> = None;
             if let Some(ref res) = self.ocr_result {
                 for word in &res.words {
-                    let wr = UiRect::new(
-                        word.x * sx,
-                        word.y * sy,
-                        word.w * sx,
-                        word.h * sy,
-                    );
+                    let wr = UiRect::new(word.x * sx, word.y * sy, word.w * sx, word.h * sy);
                     let whov = wr.contains(px, py);
                     canvas.fill_rounded_rect(
                         wr,
@@ -180,12 +173,8 @@ impl LayerAppHandler for PinApp {
                     self.ocr_drag_start = Some((px, py));
                 } else if let Some((x0, y0)) = self.ocr_drag_start {
                     if input.pointer_pressed {
-                        let sel_r = UiRect::new(
-                            x0.min(px),
-                            y0.min(py),
-                            (px - x0).abs(),
-                            (py - y0).abs(),
-                        );
+                        let sel_r =
+                            UiRect::new(x0.min(px), y0.min(py), (px - x0).abs(), (py - y0).abs());
                         canvas.fill_rect(
                             sel_r,
                             ColorRgba::rgba(theme.accent.r, theme.accent.g, theme.accent.b, 55),
@@ -193,13 +182,8 @@ impl LayerAppHandler for PinApp {
                         canvas.stroke_rect(sel_r, 1.5, theme.accent);
                     } else if input.pointer_just_released {
                         if (px - x0).hypot(py - y0) > 8.0 {
-                            let txt = ocr::text_in_rect(
-                                &res.words,
-                                x0 / sx,
-                                y0 / sy,
-                                px / sx,
-                                py / sy,
-                            );
+                            let txt =
+                                ocr::text_in_rect(&res.words, x0 / sx, y0 / sy, px / sx, py / sy);
                             if !txt.is_empty() {
                                 copied_txt = Some(txt);
                             }
