@@ -568,41 +568,37 @@ impl IconCache {
         } else {
             current_color
         };
-        let p = Path::new(name_or_path);
-        let mut loaded = if p.is_absolute() && p.is_file() {
-            decode_icon_file(p, target_size as u32, decode_color)
-        } else {
-            let index = self
-                .path_index
-                .get_or_insert_with(|| build_icon_index(self.theme_name.as_str()));
-            let lookup = index
-                .by_name
-                .get(name_or_path)
-                .map(|sources| (name_or_path, sources))
-                .or_else(|| {
-                    name_or_path
-                        .strip_suffix("-symbolic")
-                        .and_then(|base| index.by_name.get(base).map(|sources| (base, sources)))
-                });
-            lookup.and_then(|(stem, sources)| {
+        self.path_index
+            .get_or_insert_with(|| build_icon_index(self.theme_name.as_str()));
+        let path = self.source_path(name_or_path, target_size)?;
+        let mut loaded = decode_icon_file(&path, u32::from(target_size), decode_color)
+            .or_else(|| {
+                let index = self.path_index.as_ref()?;
+                let stem = path.file_stem()?.to_str()?;
+                let sources = index.by_name.get(stem)?;
                 let best = sources
                     .iter()
                     .min_by_key(|source| source.rank(target_size))?;
-                let decode = |source: &IconSource| {
-                    let path = source.resolve_path(&index.dirs, stem);
-                    decode_icon_file(&path, u32::from(target_size), decode_color)
-                };
-                decode(best).or_else(|| {
-                    sources
-                        .iter()
-                        .filter(|source| {
-                            source.theme == best.theme
-                                && (source.dir_idx != best.dir_idx || source.ext != best.ext)
-                        })
-                        .find_map(decode)
-                })
+                sources
+                    .iter()
+                    .filter(|source| source.theme == best.theme)
+                    .find_map(|source| {
+                        let alternate = source.resolve_path(&index.dirs, stem);
+                        (alternate != path)
+                            .then(|| {
+                                decode_icon_file(&alternate, u32::from(target_size), decode_color)
+                            })
+                            .flatten()
+                    })
             })
-        }?;
+            .or_else(|| {
+                // An explicit launcher image remains a fallback when its themed replacement
+                // cannot be decoded (for example, an unsupported SVG).
+                let original = Path::new(name_or_path);
+                (original.is_absolute() && original != path)
+                    .then(|| decode_icon_file(original, u32::from(target_size), decode_color))
+                    .flatten()
+            })?;
         if monochrome {
             tint_alpha_mask(&mut loaded, current_color);
         }
@@ -661,20 +657,41 @@ impl IconCache {
     fn source_path(&self, key: &str, size: u16) -> Option<PathBuf> {
         let name = key.strip_prefix("mono:").unwrap_or(key);
         let path = Path::new(name);
-        if path.is_absolute() {
-            return Some(path.to_path_buf());
-        }
         let index = self.path_index.as_ref()?;
-        let (stem, sources) = index
-            .by_name
-            .get(name)
-            .map(|sources| (name, sources))
-            .or_else(|| {
-                name.strip_suffix("-symbolic")
-                    .and_then(|base| index.by_name.get(base).map(|sources| (base, sources)))
-            })?;
-        let best = sources.iter().min_by_key(|source| source.rank(size))?;
-        Some(best.resolve_path(&index.dirs, stem))
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+        let lookup = if path.is_absolute() { stem } else { name };
+        let base = lookup.strip_suffix("-symbolic").unwrap_or(lookup);
+        let alias = match base.to_ascii_lowercase().as_str() {
+            "firefox_firefox" | "firefox-esr" | "org.mozilla.firefox" => "firefox",
+            "com.openai.chatgpt" | "chatgpt" => "chatgpt",
+            "ubuntu" | "distributor-logo-ubuntu" => "distributor-logo",
+            _ => base,
+        };
+        let themed = [alias, lookup, base]
+            .into_iter()
+            .filter_map(|candidate| {
+                index
+                    .by_name
+                    .get_key_value(candidate)
+                    .or_else(|| {
+                        index
+                            .by_name
+                            .iter()
+                            .find(|(key, _)| key.eq_ignore_ascii_case(candidate))
+                    })
+                    .and_then(|(key, sources)| {
+                        sources
+                            .iter()
+                            .filter(|source| !path.is_absolute() || source.theme == 0)
+                            .min_by_key(|source| source.rank(size))
+                            .map(|source| {
+                                (source.rank(size), source.resolve_path(&index.dirs, key))
+                            })
+                    })
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, path)| path);
+        themed.or_else(|| path.is_absolute().then(|| path.to_path_buf()))
     }
 
     /// Attaches a [`WakeHandle`] so completed background icon loads wake the UI event loop.
@@ -1024,10 +1041,22 @@ fn build_icon_index(theme: &str) -> IconIndex {
     let mut bases: Vec<PathBuf> = Vec::with_capacity(4);
     if let Some(home) = std::env::var_os("HOME") {
         let h = PathBuf::from(home);
-        bases.push(h.join(".local/share/icons"));
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| h.join(".local/share"));
+        bases.push(data.join("icons"));
         bases.push(h.join(".icons"));
     }
-    bases.push(PathBuf::from("/usr/share/icons"));
+    let data_dirs = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    for data in std::env::split_paths(&data_dirs).filter(|p| p.is_absolute()) {
+        let icons = data.join("icons");
+        if !bases.contains(&icons) {
+            bases.push(icons);
+        }
+    }
 
     let mut themes: Vec<String> = Vec::with_capacity(6);
     themes.push(theme.to_string());
@@ -1403,13 +1432,10 @@ pub fn rasterize_svg_subset(
             if let Some(ref mut g) = cur_grad {
                 let offset = find_attr(attrs_str, "offset")
                     .and_then(|v| {
-                        v.trim_end_matches('%').parse::<f32>().ok().map(|n| {
-                            if v.ends_with('%') {
-                                n / 100.0
-                            } else {
-                                n
-                            }
-                        })
+                        v.trim_end_matches('%')
+                            .parse::<f32>()
+                            .ok()
+                            .map(|n| if v.ends_with('%') { n / 100.0 } else { n })
                     })
                     .unwrap_or(0.0);
                 let mut stop_col = find_attr(attrs_str, "stop-color")
@@ -2647,13 +2673,14 @@ mod tests {
             UiRect::new(0.0, 0.0, 0.0, 0.0),
             ColorRgba::rgb(255, 255, 255),
         );
-        assert!(tiny
-            .pixmap()
-            .data()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0));
+        assert!(
+            tiny.pixmap()
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0)
+        );
 
         for icon in VectorIcon::ALL {
             let mut canvas = SurfaceCanvas::new(32, 32).unwrap();
