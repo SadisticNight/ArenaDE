@@ -224,13 +224,13 @@ impl Default for ArenaConfig {
         Self {
             window_material: crate::Material::default(),
             menu_transparency: 20,
-            menu_blur: false,
-            menu_follow_gtk: false,
+            menu_blur: true,
+            menu_follow_gtk: true,
             auto_accent_from_wallpaper: false,
             accent_window_border: false,
             menu_color: None,
-            theme: Theme::lxqt_dark(),
-            theme_preset: InlineStr::from_str_truncate("dark"),
+            theme: Theme::arena_dark(),
+            theme_preset: InlineStr::from_str_truncate("arena-dark"),
             icon_theme: InlineStr::from_str_truncate("ArenaDE-Cobre"),
             font_family: InlineStr::from_str_truncate("Hack Nerd Font"),
             font_antialias: true,
@@ -247,7 +247,7 @@ impl Default for ArenaConfig {
             quicklaunch: InlineStr::from_str_truncate(
                 "Archivos|rx-fm|system-file-manager;TArena|rx-terminal|rx-terminal;Firefox|firefox|firefox",
             ),
-            panel_menu_icon: InlineStr::from_str_truncate("start-here"),
+            panel_menu_icon: InlineStr::from_str_truncate("distro"),
             panel_menu_show_text: false,
             panel_hidable: false,
             panel_locked: false,
@@ -2043,28 +2043,28 @@ impl ArenaConfig {
 # ArenaDE declarative configuration (~/.config/arenade/config.toml)
 
 [theme]
-preset = \"dark\"
+preset = \"arena-dark\"
 icon_theme = \"ArenaDE-Cobre\"
-bg_window = \"#212121\"
-bg_panel = \"#1b1b1b\"
-bg_widget = \"#2e2e2d\"
-bg_hover = \"#363b44\"
-bg_active = \"#414854\"
-bg_tooltip = \"#141414\"
-border = \"#454b56\"
-border_focus = \"#0054a7\"
-separator = \"#383c44\"
-accent = \"#0054a7\"
-text_on_accent = \"#ffffff\"
-danger = \"#b91c1c\"
-text_primary = \"#f9f9f9\"
-text_secondary = \"#c8ccd4\"
-text_tooltip = \"#f9f9f9\"
-scrollbar_track = \"#181818\"
-scrollbar_thumb = \"#4c525e\"
-scrollbar_thumb_hover = \"#646c7a\"
+bg_window = \"#201e1f\"
+bg_panel = \"#242223\"
+bg_widget = \"#292627\"
+bg_hover = \"#343032\"
+bg_active = \"#3a3537\"
+bg_tooltip = \"#2c292a\"
+border = \"#3a3638\"
+border_focus = \"#ed91aa\"
+separator = \"#332f31\"
+accent = \"#ed91aa\"
+text_on_accent = \"#1a1216\"
+danger = \"#c42b1c\"
+text_primary = \"#f5f2f3\"
+text_secondary = \"#b5aeb1\"
+text_tooltip = \"#f5f2f3\"
+scrollbar_track = \"#201e1f\"
+scrollbar_thumb = \"#544e51\"
+scrollbar_thumb_hover = \"#7a7276\"
 is_dark = true
-border_radius = 3.0
+border_radius = 8.0
 font_size = 14.0
 
 [panel]
@@ -2075,6 +2075,7 @@ panel_icon_theme = \"ArenaDE-Cobre-Panel\"
 panel_output = \"\"
 panel_plugins = \"mainmenu,desktopswitch,quicklaunch,taskbar,backlight,cpuload,tray,kbindicator,clock,showdesktop\"
 quicklaunch = \"Archivos|rx-fm|system-file-manager;TArena|rx-terminal|rx-terminal;Firefox|firefox|firefox\"
+panel_menu_icon = \"distro\"
 panel_clock_show_date = true
 terminal = \"rx-terminal\"
 

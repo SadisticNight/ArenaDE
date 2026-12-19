@@ -7,9 +7,28 @@ cd "$ROOT_DIR"
 NO_BUILD=0
 USER_ONLY=0
 WM_CHOICE=""
+INSTALL_DEPS=0
+REPAIR_APPEARANCE=0
+usage() {
+    cat <<'HELP'
+Uso: ./scripts/install.sh [opciones]
+  --install-deps       Instala dependencias con APT antes de compilar.
+  --repair-appearance  Aplica el logo, los iconos del panel y las decoraciones de ArenaDE.
+  --user-only          Instala solo para el usuario; no registra la sesión de login.
+  --no-build           Reutiliza target/release/arenade; falla si no existe.
+  --wm=labwc           Selecciona labwc, también en una configuración existente.
+  --wm=kwin_wayland    Selecciona KWin, también en una configuración existente.
+  -h, --help           Muestra esta ayuda.
+Sin --user-only registra ArenaDE automáticamente en el selector de sesiones.
+Ejecuta como usuario normal: sudo se solicita solo para archivos del sistema.
+HELP
+}
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --no-build) NO_BUILD=1 ;;
+        --install-deps) INSTALL_DEPS=1 ;;
+        --repair-appearance) REPAIR_APPEARANCE=1 ;;
+        -h|--help) usage; exit 0 ;;
         --user-only) USER_ONLY=1 ;;
         --wm=*) WM_CHOICE="${1#--wm=}" ;;
         --wm)
@@ -20,23 +39,78 @@ while [ "$#" -gt 0 ]; do
             fi
             WM_CHOICE="$1"
             ;;
+        *) echo "Error: opción desconocida: $1" >&2; usage >&2; exit 2 ;;
     esac
     shift
 done
-
-if [ "$NO_BUILD" -eq 0 ] || [ ! -x "./target/release/arenade" ]; then
+case "$WM_CHOICE" in
+    ""|labwc|kwin_wayland) ;;
+    *) echo "Error: --wm debe ser labwc o kwin_wayland." >&2; exit 2 ;;
+esac
+if [ "$(id -u)" -eq 0 ]; then
+    echo "Error: ejecuta este instalador como usuario normal, sin sudo. Se pedirá sudo para los archivos del sistema." >&2
+    exit 1
+fi
+if [ "$INSTALL_DEPS" -eq 1 ]; then
+    "$ROOT_DIR/scripts/install-deps.sh" "${WM_CHOICE:-auto}"
+fi
+for tool in python3; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "Error: falta $tool. Ejecuta ./scripts/install.sh --install-deps" >&2
+        exit 1
+    fi
+done
+if [ "$NO_BUILD" -eq 1 ] && [ ! -x "./target/release/arenade" ]; then
+    echo "Error: --no-build requiere target/release/arenade. Ejecuta sin --no-build para compilar." >&2
+    exit 1
+fi
+run_limited() {
+    systemd-run --user --scope --quiet -p CPUQuota=50% -p CPUWeight=1 \
+        nice -n 19 env CARGO_BUILD_JOBS=1 CMAKE_BUILD_PARALLEL_LEVEL=1 "$@"
+}
+if [ "$NO_BUILD" -eq 0 ]; then
+    for tool in cargo rustc cc pkg-config systemd-run; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            echo "Error: falta $tool. Ejecuta ./scripts/install.sh --install-deps; consulta README.md para el toolchain Rust y systemd." >&2
+            exit 1
+        fi
+    done
+    if ! run_limited true; then
+        echo "Error: no se pudo crear la cuota de CPU. Ejecuta el instalador desde una sesión con systemd de usuario activo." >&2
+        exit 1
+    fi
+    if ! pkg-config --exists xkbcommon; then
+        echo "Error: pkg-config no encuentra xkbcommon. Ejecuta ./scripts/install.sh --install-deps" >&2
+        exit 1
+    fi
     if command -v cc >/dev/null 2>&1; then
-        if ! printf 'int main(void){return 0;}\n' | cc -x c - -L"$ROOT_DIR/.sys-libs" -lxkbcommon -o /dev/null 2>/dev/null; then
+        if ! printf 'int main(void){return 0;}\n' | run_limited cc -x c - -L"$ROOT_DIR/.sys-libs" -lxkbcommon -o /dev/null 2>/dev/null; then
             echo "Error: falta libxkbcommon-dev para enlazar ArenaDE (-lxkbcommon)." >&2
-            echo "Instálalo primero con: sudo apt install -y libxkbcommon-dev" >&2
+            echo "Ejecuta: ./scripts/install.sh --install-deps (incluye libxkbcommon-dev)" >&2
             exit 1
         fi
     fi
     echo "=== [1/4] Compilando ArenaDE (release) ==="
-    cargo build --workspace --release
+    run_limited cargo build --workspace --release --locked
 else
     echo "=== [1/4] Usando ./target/release/arenade existente (--no-build) ==="
 fi
+
+# Back up existing appearance/configuration before the sync or an explicit --wm update.
+CONFIG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/arenade/install-backups/$(date +%Y%m%d-%H%M%S)-$$"
+mkdir -p "$BACKUP_DIR"
+for config in arenade labwc gtk-3.0 gtk-4.0 qt5ct qt6ct; do
+    if [ -d "$CONFIG_BASE/$config" ]; then
+        cp -a "$CONFIG_BASE/$config" "$BACKUP_DIR/$config"
+    fi
+done
+for config in kwinrc kdeglobals kcminputrc; do
+    if [ -f "$CONFIG_BASE/$config" ]; then
+        cp -a "$CONFIG_BASE/$config" "$BACKUP_DIR/$config"
+    fi
+done
+echo "Respaldo de configuración: $BACKUP_DIR"
 
 echo "=== [2/4] Instalando binario multi-call y symlinks en ~/.local/bin ==="
 BIN_DIR="$HOME/.local/bin"
@@ -103,6 +177,16 @@ CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/arenade/config.toml"
 if [ ! -e "$CONFIG_FILE" ]; then
     mkdir -p "$(dirname "$CONFIG_FILE")"
     DEFAULT_WP="$WALLPAPER_DIR/Arena0.png"
+    AUTO_WM="$WM_CHOICE"
+    if [ -z "$AUTO_WM" ] && command -v labwc >/dev/null 2>&1 && command -v kwin_wayland >/dev/null 2>&1; then
+        LABWC_VER="$(labwc --version 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i ~ /^[0-9]+\.[0-9]+/) {print $i; exit}}')"
+        LABWC_MAJ="$(printf '%s' "$LABWC_VER" | cut -d. -f1 | tr -cd '0-9')"
+        LABWC_MIN="$(printf '%s' "$LABWC_VER" | cut -d. -f2 | tr -cd '0-9')"
+        LABWC_PAT="$(printf '%s' "$LABWC_VER" | cut -d. -f3 | tr -cd '0-9')"
+        if [ "${LABWC_MAJ:-0}" -eq 0 ] && { [ "${LABWC_MIN:-0}" -lt 20 ] || { [ "${LABWC_MIN:-0}" -eq 20 ] && [ "${LABWC_PAT:-0}" -lt 3 ]; }; }; then
+            AUTO_WM="kwin_wayland"
+        fi
+    fi
     cat > "$CONFIG_FILE" << EOF
 # ArenaDE declarative configuration (~/.config/arenade/config.toml)
 
@@ -111,9 +195,11 @@ schema_version = 1
 [theme]
 preset = "arena-dark"
 icon_theme = "ArenaDE-Cobre"
+window_material = "mica"
 
 [panel]
 panel_icon_theme = "ArenaDE-Cobre-Panel"
+panel_menu_icon = "distro"
 
 [wallpaper]
 wallpaper_png = "$DEFAULT_WP"
@@ -122,12 +208,29 @@ wallpaper_mode = "zoom"
 [session]
 gtk_theme = "Arena-Dark"
 gtk_csd = true
+
+[menu]
+menu_blur = true
+menu_follow_gtk = true
 EOF
-    if [ -n "$WM_CHOICE" ]; then
-        printf 'window_manager = "%s"\n' "$WM_CHOICE" >> "$CONFIG_FILE"
+    if [ -n "$AUTO_WM" ]; then
+        sed -i "/^\[session\]$/a window_manager = \"$AUTO_WM\"" "$CONFIG_FILE"
     fi
 elif [ -n "$WM_CHOICE" ]; then
-    echo "Nota: $CONFIG_FILE ya existe; no se sobrescribió window_manager."
+    python3 - "$CONFIG_FILE" "$WM_CHOICE" <<'PYWM'
+import pathlib, re, sys
+path = pathlib.Path(sys.argv[1])
+text = path.read_text()
+value = 'window_manager = "' + sys.argv[2] + '"'
+# ArenaConfig recognizes keys independently of section; remove all old assignments.
+text = re.sub(r'(?m)^\s*window_manager\s*=.*\n?', '', text)
+if re.search(r'(?m)^\[session\]\s*$', text):
+    text = re.sub(r'(?m)^(\[session\])[ \t]*$', lambda m: m[1] + '\n' + value, text, count=1)
+else:
+    text = text.rstrip() + '\n\n[session]\n' + value + '\n'
+path.write_text(text)
+PYWM
+    echo "Compositor configurado: $WM_CHOICE"
 fi
 if [ -f "./dist/arenade-start" ]; then
     cp -f "./dist/arenade-start" "$BIN_DIR/arenade-start"
@@ -181,12 +284,12 @@ fi
 
 if [ "$NO_BUILD" -eq 0 ] && command -v kwin_wayland >/dev/null 2>&1; then
     if [ -r "${ARENADE_KWIN_SDK:-/usr}/include/kwin/config-kwin.h" ]; then
-        if ! "$ROOT_DIR/scripts/install-kwin-snap.sh"; then
+        if ! run_limited "$ROOT_DIR/scripts/install-kwin-snap.sh"; then
             echo "ArenaDE se instaló sin actualizar el menú de distribuciones de KWin." >&2
         fi
     fi
     if [ -x "$ROOT_DIR/scripts/install-kwin-shot.sh" ]; then
-        if ! "$ROOT_DIR/scripts/install-kwin-shot.sh"; then
+        if ! run_limited "$ROOT_DIR/scripts/install-kwin-shot.sh"; then
             echo "ArenaDE se instaló sin actualizar arenade_shot (captura KWin QPainter)." >&2
         fi
     fi
@@ -204,8 +307,53 @@ done
 ln -fT "$BIN_DIR/arenade" "$BIN_DIR/rx-panel"
 ln -fT "$BIN_DIR/arenade" "$BIN_DIR/rx-shot"
 
+if [ "$REPAIR_APPEARANCE" -eq 1 ]; then
+    python3 - "$CONFIG_FILE" "$CONFIG_BASE/labwc/rc.xml" <<'PYAPPEARANCE'
+from pathlib import Path
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+config, labwc = map(Path, sys.argv[1:])
+text = config.read_text()
+for section, settings in {
+    "panel": {"panel_menu_icon": '"distro"', "panel_icon_theme": '"ArenaDE-Cobre-Panel"'},
+    "session": {"gtk_csd": "true"},
+}.items():
+    for key in settings:
+        text = re.sub(rf"(?m)^[ \t]*{key}[ \t]*=.*(?:\n|$)", "", text)
+    header = f"[{section}]"
+    values = "\n".join(f"{key} = {value}" for key, value in settings.items())
+    text, found = re.subn(
+        rf"(?m)^{re.escape(header)}[ \t]*$", lambda _: header + "\n" + values, text, count=1
+    )
+    if not found:
+        text = text.rstrip() + "\n\n" + header + "\n" + values + "\n"
+if labwc.is_file():
+    try:
+        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
+        tree = ET.parse(labwc, parser=parser)
+    except ET.ParseError as error:
+        sys.exit(f"No se pudo leer {labwc}: {error}")
+    root = tree.getroot()
+    if root.tag == "labwc_config":
+        core = root.find("core")
+        if core is None:
+            core = ET.SubElement(root, "core")
+        decoration = core.find("decoration")
+        if decoration is None:
+            decoration = ET.SubElement(core, "decoration")
+        decoration.text = "client"
+        tree.write(labwc, encoding="utf-8", xml_declaration=True)
+config.write_text(text)
+PYAPPEARANCE
+fi
+
 # Sync GTK, Qt, Firefox, and labwc theme/rc.xml before first login.
-"$BIN_DIR/rx-config" --sync-theme >/dev/null 2>&1 || true
+if ! "$BIN_DIR/rx-config" --sync-theme; then
+    echo "Error: no se pudo aplicar el tema. Revisa la salida anterior; respaldo en $BACKUP_DIR." >&2
+    exit 1
+fi
 
 echo "=== [3/4] Instalando lanzadores .desktop en ~/.local/share/applications ==="
 APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
@@ -350,6 +498,13 @@ if [ "$USER_ONLY" -eq 0 ]; then
     if [ "$(id -u)" -ne 0 ]; then
         SUDO="sudo"
     fi
+    # Replace historical wrappers that forced ARENADE_WM, but keep a copy first.
+    for registered in /usr/local/bin/arenade-session /usr/share/wayland-sessions/arenade.desktop; do
+        if [ -f "$registered" ]; then
+            cp "$registered" "$BACKUP_DIR/$(basename "$registered")"
+        fi
+    done
+    $SUDO install -d /usr/local/bin /usr/share/wayland-sessions
     $SUDO install -d /usr/local/share/arenade/lock-avatars
     $SUDO install -m644 "$ROOT_DIR"/assets/icons/lock-avatars/256x256/*.png /usr/local/share/arenade/lock-avatars/
     GREETER_OWNER="${SUDO_USER:-$(id -un)}"
@@ -358,9 +513,9 @@ if [ "$USER_ONLY" -eq 0 ]; then
         $SUDO install -m755 "$ROOT_DIR/target/release/arenade" /usr/local/bin/rx-dm
     fi
     "$BIN_DIR/rx-dm" --sync-greeter >/dev/null 2>&1 || true
-    $SUDO mkdir -p /usr/local/bin /usr/share/wayland-sessions
     $SUDO tee /usr/local/bin/arenade-session >/dev/null << 'EOF'
 #!/bin/sh
+# The user configuration selects the compositor; do not force ARENADE_WM here.
 exec "$HOME/.local/bin/arenade-start"
 EOF
     $SUDO chmod +x /usr/local/bin/arenade-session
@@ -375,4 +530,10 @@ EOF
 fi
 
 echo ""
-echo "Listo. Cierra sesión y en LightDM elige 'ArenaDE' para entrar directo."
+if [ "$USER_ONLY" -eq 1 ]; then
+    echo "Listo: instalación de usuario. No se registró ni actualizó la sesión del sistema."
+    echo "Para registrarla sin recompilar: ./scripts/install.sh --no-build"
+else
+    echo "Listo. Cierra sesión y elige ArenaDE en el selector de sesiones de LightDM/SDDM."
+    echo "La sesión lee el compositor desde tu configuración; no hace falta editar arenade-start."
+fi
