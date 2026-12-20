@@ -5,14 +5,14 @@ use std::collections::HashMap;
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Row {
     pub name: InlineStr<64>,
     pub address: InlineStr<48>,
     pub(super) wired: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Snapshot {
     pub rows: [Row; 16],
     pub len: usize,

@@ -1,20 +1,22 @@
 #![forbid(unsafe_code)]
 
-//! `rx-tasks`: Windows 11-style Performance Task Manager (`core-arena` + `core-ui`).
+//! `rx-tasks`: Administrador de tareas de rendimiento (`core-arena` + `core-ui`).
 
 mod metrics;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use core_arena::{Bump, CycleArena};
 use core_ui::{
     applet_command, run_xdg_app, ButtonVariant, ButtonWidget, ColorRgba, InputState, SurfaceCanvas,
-    TextAlign, TextEngine, Theme, UiRect, XdgAppHandler, XdgWindowConfig,
+    TextAlign, TextEngine, Theme, UiRect, WakeHandle, XdgAppHandler, XdgWindowConfig,
 };
 
-use metrics::{DiskMetrics, GpuMetrics, MemMetrics, NetMetrics, SystemTelemetry};
+use metrics::{DiskMetrics, GpuMetrics, MemMetrics, NetMetrics, SystemTelemetry, TelemetryWorker};
 
 const REFRESH_INTERVAL: Duration = Duration::from_millis(1000);
+const SIDEBAR_CARD_H: f32 = 56.0;
+const SIDEBAR_CARD_STEP: f32 = 60.0;
 
 const COL_BG: ColorRgba = ColorRgba::rgba(28, 28, 28, 255);
 const COL_SIDEBAR: ColorRgba = ColorRgba::rgba(32, 32, 32, 255);
@@ -49,23 +51,63 @@ enum ResourceId {
     Gpu(usize),
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum HoverTarget {
+    None,
+    RunButton,
+    SidebarCard(usize),
+}
+
+fn run_button_rect(w: f32) -> UiRect {
+    UiRect::new((w - 178.0).max(240.0), 6.0, 166.0, 26.0)
+}
+
+fn sidebar_rect(h: f32) -> UiRect {
+    UiRect::new(0.0, 39.0, 226.0, (h - 39.0).max(100.0))
+}
+
 struct TasksApp {
     telemetry: SystemTelemetry,
+    worker: Option<TelemetryWorker>,
     selected: ResourceId,
     sidebar_scroll: f32,
-    last_refresh: Instant,
+    viewport: (f32, f32),
     should_exit: bool,
 }
 
 impl TasksApp {
     fn new(live: bool) -> Self {
         Self {
-            telemetry: SystemTelemetry::new(live),
+            telemetry: SystemTelemetry::new(),
+            worker: live.then(|| TelemetryWorker::spawn(REFRESH_INTERVAL)),
             selected: ResourceId::Cpu,
             sidebar_scroll: 0.0,
-            last_refresh: Instant::now(),
+            viewport: (1080.0, 660.0),
             should_exit: false,
         }
+    }
+
+    fn sidebar_max_scroll(&self, side_h: f32) -> f32 {
+        let content_h = self.total_items() as f32 * SIDEBAR_CARD_STEP + 12.0;
+        (content_h - side_h).max(0.0)
+    }
+
+    fn hover_target(&self, pt: (f32, f32)) -> HoverTarget {
+        if run_button_rect(self.viewport.0).contains(pt.0, pt.1) {
+            return HoverTarget::RunButton;
+        }
+        let side_r = sidebar_rect(self.viewport.1);
+        if side_r.contains(pt.0, pt.1) && pt.0 >= side_r.x + 6.0 && pt.0 <= side_r.right() - 6.0 {
+            let local_y = pt.1 - (side_r.y + 8.0 - self.sidebar_scroll);
+            if local_y >= 0.0 {
+                let idx = (local_y / SIDEBAR_CARD_STEP) as usize;
+                let offset = local_y - idx as f32 * SIDEBAR_CARD_STEP;
+                if idx < self.total_items() && offset <= SIDEBAR_CARD_H {
+                    return HoverTarget::SidebarCard(idx);
+                }
+            }
+        }
+        HoverTarget::None
     }
 
     fn total_items(&self) -> usize {
@@ -1230,19 +1272,36 @@ fn draw_gpu_detail(
 }
 
 impl XdgAppHandler for TasksApp {
-    fn next_timer_timeout(&self) -> Option<Duration> {
-        let elapsed = self.last_refresh.elapsed();
-        Some(REFRESH_INTERVAL.saturating_sub(elapsed))
+    fn uses_window_material(&self) -> bool {
+        false
     }
 
-    fn on_timer_ready(&mut self) -> bool {
-        if self.last_refresh.elapsed() >= REFRESH_INTERVAL {
-            self.telemetry.sample();
-            self.last_refresh = Instant::now();
+    fn on_resize(&mut self, width: u32, height: u32) {
+        self.viewport = (width as f32, height as f32);
+        let max_scroll = self.sidebar_max_scroll(sidebar_rect(self.viewport.1).h);
+        self.sidebar_scroll = self.sidebar_scroll.clamp(0.0, max_scroll);
+    }
+
+    fn set_waker(&mut self, waker: WakeHandle) {
+        if let Some(worker) = &self.worker {
+            worker.set_waker(waker);
+        }
+    }
+
+    fn poll_background(&mut self) -> bool {
+        let Some(worker) = &self.worker else {
+            return false;
+        };
+        if let Some(snap) = worker.poll() {
+            self.telemetry = snap;
             true
         } else {
             false
         }
+    }
+
+    fn motion_redraw(&self, old: (f32, f32), new: (f32, f32)) -> bool {
+        self.hover_target(old) != self.hover_target(new)
     }
 
     fn frame(
@@ -1259,8 +1318,9 @@ impl XdgAppHandler for TasksApp {
         match input.captured_shortcut.as_str() {
             "Control+Q" => return false,
             "F5" | "Control+R" => {
-                self.telemetry.sample();
-                self.last_refresh = Instant::now();
+                if let Some(worker) = &self.worker {
+                    worker.request_refresh();
+                }
             }
             _ => {}
         }
@@ -1278,6 +1338,7 @@ impl XdgAppHandler for TasksApp {
 
         let w = canvas.width() as f32;
         let h = canvas.height() as f32;
+        self.viewport = (w, h);
         canvas.clear_window(COL_BG);
         canvas.stroke_rect(UiRect::new(0.0, 0.0, w, h), 1.0, COL_BORDER);
 
@@ -1295,7 +1356,7 @@ impl XdgAppHandler for TasksApp {
             TextAlign::Left,
         );
 
-        let run_btn_r = UiRect::new((w - 178.0).max(240.0), 6.0, 166.0, 26.0);
+        let run_btn_r = run_button_rect(w);
         if (ButtonWidget {
             rect: run_btn_r,
             label: "Ejecutar nueva tarea",
@@ -1310,14 +1371,11 @@ impl XdgAppHandler for TasksApp {
         }
 
         // Left sidebar
-        let side_r = UiRect::new(0.0, 39.0, 226.0, (h - 39.0).max(100.0));
+        let side_r = sidebar_rect(h);
         canvas.fill_rect(side_r, COL_SIDEBAR);
         canvas.draw_line(side_r.right(), 39.0, side_r.right(), h, 1.0, COL_BORDER);
 
-        let card_h = 56.0;
-        let card_step = 60.0;
-        let content_h = total_items as f32 * card_step + 12.0;
-        let max_scroll = (content_h - side_r.h).max(0.0);
+        let max_scroll = self.sidebar_max_scroll(side_r.h);
         if side_r.contains(input.pointer_pos.0, input.pointer_pos.1) && input.scroll_delta_y != 0.0
         {
             self.sidebar_scroll =
@@ -1329,8 +1387,8 @@ impl XdgAppHandler for TasksApp {
         let mut cy = side_r.y + 8.0 - self.sidebar_scroll;
         for idx in 0..total_items {
             let res_id = self.nth_resource(idx);
-            let card_r = UiRect::new(side_r.x + 6.0, cy, side_r.w - 12.0, card_h);
-            cy += card_step;
+            let card_r = UiRect::new(side_r.x + 6.0, cy, side_r.w - 12.0, SIDEBAR_CARD_H);
+            cy += SIDEBAR_CARD_STEP;
             if card_r.bottom() < side_r.y || card_r.y > side_r.bottom() {
                 continue;
             }
@@ -1662,5 +1720,37 @@ mod tests {
             });
         }
         assert_eq!(arena.allocated_bytes(), baseline_cap);
+    }
+
+    #[test]
+    fn uses_window_material_is_disabled() {
+        let app = TasksApp::new(false);
+        assert!(!app.uses_window_material());
+    }
+
+    #[test]
+    fn motion_redraw_ignores_same_region_and_chart_area() {
+        let app = TasksApp::new(false);
+        assert!(!app.motion_redraw((450.0, 220.0), (680.0, 340.0)));
+        assert!(!app.motion_redraw((40.0, 60.0), (140.0, 90.0)));
+        assert!(app.motion_redraw((40.0, 60.0), (40.0, 120.0)));
+        assert!(app.motion_redraw((450.0, 220.0), (950.0, 18.0)));
+    }
+
+    #[test]
+    fn idle_poll_background_coalesces_and_does_not_retrigger_redraw() {
+        let mut app = TasksApp::new(false);
+        let (worker, _rx) = TelemetryWorker::new_for_test();
+        let mut snap1 = SystemTelemetry::new();
+        snap1.cpu.usage_pct = 12.0;
+        let mut snap2 = SystemTelemetry::new();
+        snap2.cpu.usage_pct = 48.0;
+        worker.push_test_snapshot(snap1);
+        worker.push_test_snapshot(snap2);
+        app.worker = Some(worker);
+
+        assert!(app.poll_background());
+        assert_eq!(app.telemetry.cpu.usage_pct, 48.0);
+        assert!(!app.poll_background());
     }
 }

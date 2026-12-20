@@ -8,5 +8,7 @@ license.workspace = true
 core-arena.workspace = true
 core-ui.workspace = true
 ksni.workspace = true
+rustix.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
+x11rb.workspace = true

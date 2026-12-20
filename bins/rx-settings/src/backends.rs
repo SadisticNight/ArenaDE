@@ -42,7 +42,7 @@ pub struct MimeAssocItem {
 pub struct DesktopAppInfo {
     pub desktop_id: InlineStr<64>,
     pub name: InlineStr<64>,
-    pub icon: InlineStr<48>,
+    pub icon: core_ui::IconRef,
 }
 
 pub const DEFAULT_MIMES: [(&str, &str, &str); 10] = [
@@ -1055,7 +1055,7 @@ pub fn load_installed_desktop_apps_info() -> Vec<DesktopAppInfo> {
                 continue;
             }
             let mut app_name = InlineStr::<64>::from_str_truncate(s.trim_end_matches(".desktop"));
-            let mut app_icon = InlineStr::<48>::new();
+            let mut app_icon = core_ui::IconRef::new();
             if let Ok(raw) =
                 core_ui::security::read_text(entry.path(), core_ui::security::DESKTOP_LIMIT)
             {

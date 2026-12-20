@@ -31,10 +31,10 @@ impl ShortcutEdit {
 #[derive(Copy, Clone)]
 struct CachedRow {
     item: ShortcutItem,
-    label: InlineStr<256>,
+    action: InlineStr<128>,
 }
 
-/// Six rows fit the current viewport; retain a bounded margin when scrolling.
+/// Bounded row cache for the visible shortcuts table (16 slots covers viewport + margin).
 /// Labels depend only on item data. Font/scale/theme remain TextEngine cache keys.
 #[derive(Default)]
 pub(super) struct ShortcutRows {
@@ -42,7 +42,7 @@ pub(super) struct ShortcutRows {
 }
 
 impl ShortcutRows {
-    pub(super) fn label<'arena>(
+    pub(super) fn action_label<'arena>(
         &mut self,
         index: usize,
         item: ShortcutItem,
@@ -50,22 +50,16 @@ impl ShortcutRows {
     ) -> &'arena str {
         let slot = &mut self.slots[index % 16];
         if slot.as_ref().is_none_or(|cached| cached.item != item) {
-            let mut label = InlineStr::new();
-            let mark = if item.enabled { "✓" } else { "✗" };
-            let kind = if item.is_dbus_path { "D-Bus" } else { "Cmd" };
-            let _ = write!(
-                label,
-                "[{}] {} → [{}] {} ({})",
-                mark,
-                item.combo.as_str(),
-                kind,
-                item.command.as_str(),
-                item.comment.as_str()
-            );
-            *slot = Some(CachedRow { item, label });
+            let mut action = InlineStr::new();
+            if item.is_dbus_path {
+                let _ = write!(action, "D-Bus: {}", item.command.as_str());
+            } else {
+                action.push_str_truncate(item.command.as_str());
+            }
+            *slot = Some(CachedRow { item, action });
         }
         // The returned string belongs to the frame arena, never to an evictable slot.
-        bump.alloc_str(slot.as_ref().map_or("", |cached| cached.label.as_str()))
+        bump.alloc_str(slot.as_ref().map_or("", |cached| cached.action.as_str()))
     }
 }
 
@@ -80,7 +74,13 @@ pub(super) struct ApplySnapshot {
 }
 
 impl ApplySnapshot {
-    pub(super) fn run(self) -> ApplyResult {
+    pub(super) fn run(mut self) -> ApplyResult {
+        // Apply may run before a preview finishes. Derive the saved accent from
+        // this snapshot on the worker, never from an older UI preview.
+        if self.cfg.auto_accent_from_wallpaper {
+            let colors = super::background::wallpaper_colors(&self.cfg);
+            super::background::apply_accent(&mut self.cfg, colors);
+        }
         if !super::valid_menu_icon_spec(self.cfg.panel_menu_icon.as_str()) {
             return Err(InlineStr::from_str_truncate(
                 "Logo inválido: usa un icono o PNG/SVG existente",
@@ -187,13 +187,18 @@ mod tests {
             command: InlineStr::from_str_truncate("rx-audio --toggle-mute"),
             ..ShortcutItem::default()
         };
-        let first = rows.label(0, item, &bump);
-        assert!(first.contains("rx-audio --toggle-mute"));
+        let first = rows.action_label(0, item, &bump);
+        assert_eq!(first, "rx-audio --toggle-mute");
+        item.command = InlineStr::from_str_truncate("/runner/show_hide_dialog");
+        item.is_dbus_path = true;
+        assert_eq!(
+            rows.action_label(0, item, &bump),
+            "D-Bus: /runner/show_hide_dialog"
+        );
         item.command = InlineStr::from_str_truncate("custom-action");
-        item.enabled = false;
-        assert!(rows.label(0, item, &bump).contains("[✗]"));
-        assert!(rows.label(16, item, &bump).contains("custom-action"));
-        assert!(first.contains("rx-audio --toggle-mute"));
+        item.is_dbus_path = false;
+        assert_eq!(rows.action_label(16, item, &bump), "custom-action");
+        assert_eq!(first, "rx-audio --toggle-mute");
         assert_eq!(rows.slots.iter().flatten().count(), 1);
     }
 

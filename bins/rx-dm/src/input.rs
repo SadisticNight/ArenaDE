@@ -3,9 +3,13 @@
 //! Mapeo de teclas evdev y controlador compartido de sesión de bloqueo en Rust puro.
 
 use std::fs;
+use std::os::fd::BorrowedFd;
 use std::process::Command;
+use std::time::Duration;
 
-use crate::auth::{current_username, greetd_login, session_command, verify_password};
+use core_arena::CycleArena;
+
+use crate::auth::{current_username, session_command, AuthOutcome, AuthWorker};
 use crate::core::{make_screensaver, Framebuffer, LockState, PowerAction, Screensaver};
 use crate::ui::{GreeterUi, UiClickAction};
 
@@ -29,6 +33,8 @@ pub struct LockSession {
     right_ctrl_held: bool,
     pub caps_lock: bool,
     pub greeter_mode: bool,
+    arena: CycleArena,
+    auth_worker: AuthWorker,
 }
 
 impl LockSession {
@@ -43,6 +49,7 @@ impl LockSession {
         let ui = GreeterUi::new(config, &username);
         let mut state = LockState::new(username);
         state.show_prompt = greeter_mode || ui.show_prompt_on_start();
+        let auth_worker = AuthWorker::new().expect("No se pudo crear el canal de autenticación");
         Self {
             state,
             saver,
@@ -52,15 +59,72 @@ impl LockSession {
             right_ctrl_held: false,
             caps_lock: false,
             greeter_mode,
+            arena: CycleArena::new(),
+            auth_worker,
         }
     }
 
-    pub fn resize(&mut self, width: u32, height: u32) {
-        self.saver.resize(width.max(1), height.max(1));
+    pub fn wake_prompt(&mut self) -> bool {
+        if self.state.show_prompt {
+            false
+        } else {
+            self.state.show_prompt = true;
+            true
+        }
     }
 
-    pub fn wake_prompt(&mut self) {
-        self.state.show_prompt = true;
+    pub fn auth_wake_fd(&self) -> BorrowedFd<'_> {
+        self.auth_worker.wake_fd()
+    }
+
+    pub fn poll_auth(&mut self) -> KeyAction {
+        self.auth_worker.drain_wake();
+        match self.auth_worker.try_recv() {
+            Some(AuthOutcome::Unlocked) => {
+                self.state.authenticating = false;
+                self.state.unlocked = true;
+                KeyAction::Unlocked
+            }
+            Some(AuthOutcome::Failed) => {
+                self.state.authenticating = false;
+                self.state.error_msg = Some(AUTH_FAILURE_MESSAGE);
+                KeyAction::Redraw
+            }
+            None => KeyAction::None,
+        }
+    }
+
+    pub fn advance_timers(&mut self, dt_secs: f32) -> bool {
+        let mut changed = self.saver.advance(dt_secs);
+        if self.state.show_prompt {
+            changed |= self.ui.refresh_clock();
+        }
+        changed
+    }
+
+    pub fn next_wake_timeout(&self) -> Option<Duration> {
+        let saver_delay = self.saver.next_frame_delay();
+        let clock_delay = self
+            .state
+            .show_prompt
+            .then(|| self.ui.next_clock_update_delay());
+        match (saver_delay, clock_delay) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        }
+    }
+
+    pub fn draw_frame(&mut self, width: u32, height: u32, pixels: &mut [u32]) {
+        self.saver.resize(width.max(1), height.max(1));
+        let state = &self.state;
+        let saver = &mut self.saver;
+        let ui = &mut self.ui;
+        self.arena.scope(|bump| {
+            let mut fb = Framebuffer::new(width, height, pixels);
+            saver.draw(&mut fb);
+            ui.draw_overlay(&mut fb, state, bump);
+        });
     }
 
     pub fn handle_click(&mut self, width: u32, height: u32, x: f32, y: f32) -> KeyAction {
@@ -73,12 +137,6 @@ impl LockSession {
                 KeyAction::Redraw
             }
         }
-    }
-
-    pub fn render(&mut self, width: u32, height: u32, pixels: &mut [u32], dt_secs: f32) {
-        let mut fb = Framebuffer::new(width, height, pixels);
-        self.saver.render(&mut fb, dt_secs);
-        self.ui.draw_overlay(&mut fb, &self.state);
     }
 
     pub fn reset_held_keys(&mut self) {
@@ -121,7 +179,15 @@ impl LockSession {
             return KeyAction::None;
         }
 
+        let was_hidden = !self.state.show_prompt;
         self.state.show_prompt = true;
+        if self.state.authenticating {
+            return if was_hidden {
+                KeyAction::Redraw
+            } else {
+                KeyAction::None
+            };
+        }
         if ctrl_held {
             // Ctrl+A and Ctrl+E select all across language conventions.
             if matches!(keycode, 30 | 18) {
@@ -160,46 +226,39 @@ impl LockSession {
     }
 
     fn submit_password(&mut self) -> KeyAction {
+        if self.state.authenticating {
+            return KeyAction::None;
+        }
         self.state.error_msg = None;
-        if self.greeter_mode {
+        let send_res = if self.greeter_mode {
             let cmd = self
                 .state
                 .sessions
                 .get(self.state.selected_session)
                 .map(session_command)
                 .unwrap_or_else(|| vec!["/bin/sh".to_string(), "-l".to_string()]);
-            let res = greetd_login(&self.state.username, self.state.password.as_str(), &cmd);
-            self.state.wipe_password();
-            return match res {
-                Ok(()) => {
-                    self.state.unlocked = true;
-                    KeyAction::Unlocked
-                }
-                Err(err) => {
-                    eprintln!("rx-dm: {err}");
-                    self.state.error_msg = Some(AUTH_FAILURE_MESSAGE);
-                    KeyAction::Redraw
-                }
-            };
-        }
-
-        let ok = match verify_password(&self.state.username, self.state.password.as_str()) {
-            Ok(valid) => valid,
-            Err(err) => {
-                self.state.wipe_password();
-                eprintln!("rx-dm: {err}");
-                self.state.error_msg = Some(AUTH_FAILURE_MESSAGE);
-                return KeyAction::Redraw;
-            }
-        };
-
-        self.state.wipe_password();
-        if ok {
-            self.state.unlocked = true;
-            KeyAction::Unlocked
+            self.auth_worker.submit_greetd(
+                &self.state.username,
+                self.state.password.as_str(),
+                cmd,
+            )
         } else {
-            self.state.error_msg = Some(AUTH_FAILURE_MESSAGE);
-            KeyAction::Redraw
+            self.auth_worker
+                .submit_pam(&self.state.username, self.state.password.as_str())
+        };
+        self.state.wipe_password();
+
+        match send_res {
+            Ok(()) => {
+                self.state.authenticating = true;
+                KeyAction::Redraw
+            }
+            Err(err) => {
+                eprintln!("rx-dm: {err}");
+                self.state.authenticating = false;
+                self.state.error_msg = Some(AUTH_FAILURE_MESSAGE);
+                KeyAction::Redraw
+            }
         }
     }
 }
@@ -450,5 +509,32 @@ mod tests {
         assert_eq!(evdev_to_char(30, true, false), Some('A'));
         assert_eq!(evdev_to_char(2, true, false), Some('!'));
         assert_eq!(evdev_to_char(57, false, false), Some(' '));
+    }
+
+    #[test]
+    fn wake_prompt_is_idempotent_on_repeated_pointer_motion() {
+        let mut session = LockSession::new(800, 600, false);
+        session.state.show_prompt = false;
+        assert!(session.wake_prompt());
+        assert!(!session.wake_prompt());
+        assert!(!session.wake_prompt());
+    }
+
+    #[test]
+    fn zero_arena_growth_over_100_frames_after_warmup() {
+        let mut session = LockSession::new(800, 600, false);
+        session.state.show_prompt = true;
+        session.state.active_menu = crate::core::ActiveMenu::Power;
+        let mut pixels = vec![0u32; 800 * 600];
+
+        // Warmup frames
+        for _ in 0..3 {
+            session.draw_frame(800, 600, &mut pixels);
+        }
+        let baseline = session.arena.allocated_bytes();
+        for _ in 0..100 {
+            session.draw_frame(800, 600, &mut pixels);
+            assert_eq!(session.arena.allocated_bytes(), baseline);
+        }
     }
 }

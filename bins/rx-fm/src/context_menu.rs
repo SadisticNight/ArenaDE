@@ -95,7 +95,7 @@ pub(crate) struct OpenWithApp {
     pub name: core_arena::InlineStr<64>,
     pub desktop_path: core_arena::InlineStr<192>,
     pub exec: core_arena::InlineStr<192>,
-    pub icon: core_arena::InlineStr<96>,
+    pub icon: core_ui::IconRef,
     pub is_default: bool,
     pub is_suggested: bool,
 }

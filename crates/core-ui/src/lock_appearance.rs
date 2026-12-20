@@ -132,24 +132,31 @@ pub enum LockBackground {
     Static,
     #[default]
     Stars,
+    Matrix,
     Gif,
 }
 
 impl LockBackground {
-    pub const ALL: [Self; 3] = [Self::Static, Self::Stars, Self::Gif];
+    pub const ALL: [Self; 4] = [Self::Static, Self::Stars, Self::Matrix, Self::Gif];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Static => "Estático",
-            Self::Stars => "Estrellas en movimiento",
-            Self::Gif => "GIF animado",
+            Self::Stars => "Estrellas",
+            Self::Matrix => "Matrix",
+            Self::Gif => "GIF",
         }
+    }
+
+    pub fn needs_image(self) -> bool {
+        matches!(self, Self::Static | Self::Gif)
     }
 
     fn key(self) -> &'static str {
         match self {
             Self::Static => "static",
             Self::Stars => "stars",
+            Self::Matrix => "matrix",
             Self::Gif => "gif",
         }
     }
@@ -434,6 +441,17 @@ mod tests {
                 ..parsed.theme.bg_panel
             }
         );
+    }
+
+    #[test]
+    fn lock_appearance_roundtrips_matrix_background() {
+        let mut cfg = ArenaConfig::default();
+        cfg.lock_appearance.background = LockBackground::Matrix;
+        let toml = cfg.to_toml_string();
+        assert!(toml.contains("lock_background_mode = \"matrix\""));
+        let parsed = ArenaConfig::parse_toml(&toml);
+        assert_eq!(parsed.lock_appearance.background, LockBackground::Matrix);
+        assert!(!parsed.lock_appearance.background.needs_image());
     }
 
     #[test]

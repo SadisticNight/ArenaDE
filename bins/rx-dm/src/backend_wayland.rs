@@ -51,6 +51,7 @@ struct WaylandState {
     locked: bool,
     running: bool,
     unlocked: bool,
+    needs_redraw: bool,
     next_shm_id: u64,
 }
 
@@ -73,6 +74,7 @@ impl WaylandState {
             locked: false,
             running: true,
             unlocked: false,
+            needs_redraw: false,
             next_shm_id: 0,
         }
     }
@@ -210,35 +212,72 @@ pub fn run(greeter_mode: bool) -> Result<(), String> {
         queue
             .dispatch_pending(&mut state)
             .map_err(|err| format!("Error despachando eventos Wayland: {err}"))?;
+        match state.session.poll_auth() {
+            KeyAction::Unlocked => {
+                state.unlocked = true;
+                state.running = false;
+            }
+            KeyAction::Redraw => {
+                state.needs_redraw = true;
+            }
+            KeyAction::None => {}
+        }
         let _ = conn.flush();
 
-        if let Some(guard) = conn.prepare_read() {
-            let mut fds = [PollFd::new(&conn, PollFlags::IN)];
-            let timeout = Timespec {
-                tv_sec: 0,
-                tv_nsec: 16_000_000,
-            };
-            if let Ok(ready) = poll(&mut fds, Some(&timeout)) {
-                if ready > 0 {
-                    let _ = guard.read();
+        if !state.running {
+            break;
+        }
+
+        if !state.needs_redraw {
+            if let Some(guard) = conn.prepare_read() {
+                let timeout = state.session.next_wake_timeout().map(|d| Timespec {
+                    tv_sec: d.as_secs() as _,
+                    tv_nsec: d.subsec_nanos() as _,
+                });
+                let wake_fd = state.session.auth_wake_fd();
+                let mut fds = [
+                    PollFd::new(&conn, PollFlags::IN),
+                    PollFd::new(&wake_fd, PollFlags::IN),
+                ];
+                if let Ok(ready) = poll(&mut fds, timeout.as_ref()) {
+                    if ready > 0 && fds[0].revents().contains(PollFlags::IN) {
+                        let _ = guard.read();
+                    } else {
+                        drop(guard);
+                    }
                 } else {
                     drop(guard);
                 }
-            } else {
-                drop(guard);
+            }
+            queue
+                .dispatch_pending(&mut state)
+                .map_err(|err| format!("Error leyendo eventos Wayland: {err}"))?;
+            match state.session.poll_auth() {
+                KeyAction::Unlocked => {
+                    state.unlocked = true;
+                    state.running = false;
+                }
+                KeyAction::Redraw => {
+                    state.needs_redraw = true;
+                }
+                KeyAction::None => {}
             }
         }
-        queue
-            .dispatch_pending(&mut state)
-            .map_err(|err| format!("Error leyendo eventos Wayland: {err}"))?;
 
         if !state.running {
             break;
         }
 
         let now = Instant::now();
-        let mut dt = now.duration_since(last_frame).as_secs_f32();
+        let dt = now.duration_since(last_frame).as_secs_f32();
         last_frame = now;
+        if state.session.advance_timers(dt) {
+            state.needs_redraw = true;
+        }
+
+        if !state.needs_redraw {
+            continue;
+        }
 
         for idx in 0..state.surfaces.len() {
             if !state.surfaces[idx].configured
@@ -256,9 +295,7 @@ pub fn run(greeter_mode: bool) -> Result<(), String> {
             WaylandState::ensure_surface_buffer(&shm, &qh, &mut state.surfaces[idx], shm_id)?;
 
             pixels.resize((w * h) as usize, 0);
-            state.session.resize(w, h);
-            state.session.render(w, h, &mut pixels, dt);
-            dt = 0.0;
+            state.session.draw_frame(w, h, &mut pixels);
 
             let surf = &mut state.surfaces[idx];
             for (dst, &px) in surf
@@ -282,6 +319,7 @@ pub fn run(greeter_mode: bool) -> Result<(), String> {
             }
         }
 
+        state.needs_redraw = false;
         let _ = conn.flush();
     }
 
@@ -445,9 +483,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandState {
                 ..
             } => {
                 let pressed = key_state == wl_keyboard::KeyState::Pressed;
-                if state.session.handle_evdev_key(key, pressed) == KeyAction::Unlocked {
-                    state.unlocked = true;
-                    state.running = false;
+                match state.session.handle_evdev_key(key, pressed) {
+                    KeyAction::Unlocked => {
+                        state.unlocked = true;
+                        state.running = false;
+                    }
+                    KeyAction::Redraw => {
+                        state.needs_redraw = true;
+                    }
+                    KeyAction::None => {}
                 }
             }
             _ => {}
@@ -477,7 +521,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandState {
             } => {
                 state.pointer_x = surface_x as f32;
                 state.pointer_y = surface_y as f32;
-                state.session.wake_prompt();
+                if state.session.wake_prompt() {
+                    state.needs_redraw = true;
+                }
             }
             wl_pointer::Event::Button {
                 button: 272,
@@ -489,17 +535,24 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandState {
                     .first()
                     .map(|s| (s.width, s.height))
                     .unwrap_or((1280, 720));
-                if state
+                match state
                     .session
                     .handle_click(w, h, state.pointer_x, state.pointer_y)
-                    == KeyAction::Unlocked
                 {
-                    state.unlocked = true;
-                    state.running = false;
+                    KeyAction::Unlocked => {
+                        state.unlocked = true;
+                        state.running = false;
+                    }
+                    KeyAction::Redraw => {
+                        state.needs_redraw = true;
+                    }
+                    KeyAction::None => {}
                 }
             }
             wl_pointer::Event::Button { .. } => {
-                state.session.wake_prompt();
+                if state.session.wake_prompt() {
+                    state.needs_redraw = true;
+                }
             }
             _ => {}
         }
@@ -551,6 +604,7 @@ impl Dispatch<ext_session_lock_surface_v1::ExtSessionLockSurfaceV1, ()> for Wayl
                 surf.width = width.max(1);
                 surf.height = height.max(1);
                 surf.configured = true;
+                state.needs_redraw = true;
             }
         }
     }
@@ -588,6 +642,7 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for WaylandState {
                 .find(|s| s.xdg_surface.as_ref() == Some(xdg_surf))
             {
                 surf.configured = true;
+                state.needs_redraw = true;
             }
         }
     }
@@ -608,6 +663,7 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for WaylandState {
                     if let Some(surf) = state.surfaces.first_mut() {
                         surf.width = width as u32;
                         surf.height = height as u32;
+                        state.needs_redraw = true;
                     }
                 }
             }

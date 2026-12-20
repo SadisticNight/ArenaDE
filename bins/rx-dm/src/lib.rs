@@ -7,6 +7,7 @@ mod backend_wayland;
 mod backend_x11;
 mod core;
 mod input;
+mod savers;
 mod ui;
 
 use std::env;

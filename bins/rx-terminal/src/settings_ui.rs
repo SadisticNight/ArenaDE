@@ -4,7 +4,7 @@
 //! Matches `TerminalSettingsEditor/MainPage.xaml` with a left NavigationView,
 //! Fluent setting cards, live 16-color scheme swatches, and Save/Discard footer.
 
-use core_arena::InlineStr;
+use core_arena::{Bump, InlineStr};
 use core_ui::{ColorRgba, InputState, Language, SurfaceCanvas, TextAlign, TextEngine, UiRect};
 
 use super::settings::{AppTheme, CursorShape, Profile, TabWidthMode, WtSettings};
@@ -33,13 +33,38 @@ pub(crate) struct SettingsUiState {
 
 impl SettingsUiState {
     pub fn from_settings(settings: &WtSettings, terminal_text: &TextEngine) -> Self {
+        Self::from_settings_with_fonts(settings, terminal_text.loaded_font_families())
+    }
+
+    pub fn from_settings_with_fonts(settings: &WtSettings, fonts: Vec<InlineStr<128>>) -> Self {
         Self {
             draft: settings.clone(),
-            fonts: terminal_text.monospace_families(),
+            fonts,
             section: SettingsSection::Startup,
             dirty: false,
             scroll_y: 0.0,
             dropdown: None,
+        }
+    }
+
+    pub fn set_fonts(&mut self, fonts: Vec<InlineStr<128>>) {
+        self.fonts = fonts;
+        let active_face = self.edited_profile().font_face;
+        if let Some(ref mut dropdown) = self.dropdown {
+            if matches!(dropdown.kind, DropdownKind::Font) {
+                dropdown.rebuild_filter(&self.fonts);
+                dropdown.filter_initialized = true;
+                dropdown.initialized = true;
+                dropdown.selected = dropdown
+                    .filtered
+                    .iter()
+                    .position(|&idx| {
+                        self.fonts[idx]
+                            .as_str()
+                            .eq_ignore_ascii_case(active_face.as_str())
+                    })
+                    .unwrap_or(0);
+            }
         }
     }
 }
@@ -63,6 +88,9 @@ struct SettingsDropdown {
     scroll: core_ui::widgets::ListScrollState,
     initialized: bool,
     area: Option<UiRect>,
+    search: InlineStr<64>,
+    filtered: Vec<usize>,
+    filter_initialized: bool,
 }
 
 impl SettingsDropdown {
@@ -74,8 +102,39 @@ impl SettingsDropdown {
             scroll: core_ui::widgets::ListScrollState::default(),
             initialized: false,
             area: None,
+            search: InlineStr::new(),
+            filtered: Vec::new(),
+            filter_initialized: false,
         }
     }
+
+    fn rebuild_filter(&mut self, fonts: &[InlineStr<128>]) {
+        if self.filtered.capacity() < fonts.len() {
+            self.filtered.reserve(fonts.len() - self.filtered.len());
+        }
+        self.filtered.clear();
+        let query = self.search.as_str();
+        for (idx, font) in fonts.iter().enumerate() {
+            if matches_font_query(font.as_str(), query) {
+                self.filtered.push(idx);
+            }
+        }
+    }
+}
+
+fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    h.len() >= n.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn matches_font_query(font_name: &str, query: &str) -> bool {
+    query
+        .split_whitespace()
+        .all(|token| contains_ascii_case_insensitive(font_name, token))
 }
 
 impl SettingsUiState {
@@ -255,12 +314,18 @@ fn draw_settings_dropdown(
     input: &InputState,
     es: bool,
     was_open: bool,
+    bump: &Bump,
 ) {
-    use core_ui::widgets::{ListItem, ListWidget};
+    use core_ui::widgets::{ListItem, ListWidget, TextInputWidget};
     let Some(mut dropdown) = state.dropdown.take() else {
         return;
     };
-    let count = state.option_count(dropdown.kind);
+    let is_font = matches!(dropdown.kind, DropdownKind::Font);
+    let count = if is_font {
+        state.fonts.len()
+    } else {
+        state.option_count(dropdown.kind)
+    };
     if count == 0
         || input.key_escape
         || input.focus_lost
@@ -269,6 +334,133 @@ fn draw_settings_dropdown(
         return;
     }
     dropdown.area = Some(area);
+    let theme = core_ui::Theme {
+        bg_panel: palette.control_bg,
+        bg_hover: palette.control_hover,
+        border: palette.control_border,
+        border_focus: palette.accent,
+        border_radius: 4.0,
+        accent: palette.accent,
+        text_primary: palette.text_primary,
+        text_secondary: palette.text_secondary,
+        text_on_accent: palette.text_on_accent,
+        font_size: 12.5,
+        line_height: 17.0,
+        ..core_ui::Theme::lxqt_dark()
+    };
+    // Opening release must not also select the row under the newly opened popup.
+    let mut popup_input = input.clone();
+    if !was_open {
+        popup_input.pointer_just_released = false;
+    }
+    if is_font {
+        if !dropdown.filter_initialized {
+            dropdown.rebuild_filter(&state.fonts);
+            let current = state.selected_option(DropdownKind::Font);
+            dropdown.selected = dropdown
+                .filtered
+                .iter()
+                .position(|&idx| idx == current)
+                .unwrap_or(0);
+            dropdown.filter_initialized = true;
+            dropdown.initialized = true;
+        }
+        const SEARCH_HEADER_H: f32 = 38.0;
+        let width = 320.0_f32.min(area.w);
+        let list_h = (dropdown.filtered.len().max(1) as f32 * 30.0 + 4.0).min(244.0);
+        let height = (SEARCH_HEADER_H + list_h).min(area.h);
+        let rect = UiRect::new(
+            dropdown.anchor.x.min(area.right() - width).max(area.x),
+            dropdown
+                .anchor
+                .bottom()
+                .min(area.bottom() - height)
+                .max(area.y),
+            width,
+            height,
+        );
+        if was_open
+            && input.pointer_just_released
+            && !rect.contains(input.pointer_pos.0, input.pointer_pos.1)
+        {
+            return;
+        }
+        canvas.fill_rounded_rect(rect, 6.0, palette.control_bg);
+        canvas.stroke_rounded_rect(rect, 6.0, 1.0, palette.control_border);
+
+        let search_rect = UiRect::new(rect.x + 6.0, rect.y + 6.0, (rect.w - 12.0).max(0.0), 28.0);
+        let mut search_input = TextInputWidget::new(
+            search_rect,
+            if es {
+                "Buscar fuente..."
+            } else {
+                "Search font..."
+            },
+        );
+        search_input.focused = true;
+        let search_resp = search_input.show(
+            canvas,
+            text,
+            &popup_input,
+            &theme,
+            bump,
+            &mut dropdown.search,
+        );
+        if search_resp.changed {
+            dropdown.rebuild_filter(&state.fonts);
+            dropdown.selected = 0;
+            dropdown.scroll = core_ui::widgets::ListScrollState::default();
+        }
+
+        let list_rect = UiRect::new(
+            rect.x,
+            rect.y + SEARCH_HEADER_H,
+            rect.w,
+            (rect.h - SEARCH_HEADER_H).max(30.0),
+        );
+        if dropdown.filtered.is_empty() {
+            canvas.draw_text_aligned(
+                text,
+                if es {
+                    "Sin coincidencias"
+                } else {
+                    "No matching fonts"
+                },
+                list_rect,
+                palette.text_secondary,
+                12.0,
+                16.0,
+                TextAlign::Center,
+            );
+            state.dropdown = Some(dropdown);
+            return;
+        }
+        dropdown.selected = dropdown.selected.min(dropdown.filtered.len() - 1);
+        let mut list = ListWidget::new(list_rect, &[]);
+        list.focused = true;
+        list.row_height = 30.0;
+        let response = list.show_scrolled_with(
+            canvas,
+            text,
+            &popup_input,
+            &theme,
+            dropdown.filtered.len(),
+            |idx| ListItem {
+                primary: state.fonts[dropdown.filtered[idx]].as_str(),
+                secondary: None,
+            },
+            &mut dropdown.selected,
+            &mut dropdown.scroll,
+        );
+        if let Some(filtered_idx) = response.activated_index {
+            let font_idx = dropdown.filtered[filtered_idx];
+            state.select_option(DropdownKind::Font, font_idx);
+        } else {
+            state.dropdown = Some(dropdown);
+        }
+        return;
+    }
+
     if !dropdown.initialized {
         dropdown.selected = state.selected_option(dropdown.kind);
         dropdown.initialized = true;
@@ -290,23 +482,6 @@ fn draw_settings_dropdown(
         && !rect.contains(input.pointer_pos.0, input.pointer_pos.1)
     {
         return;
-    }
-    let theme = core_ui::Theme {
-        bg_panel: palette.control_bg,
-        bg_hover: palette.control_hover,
-        border: palette.control_border,
-        accent: palette.accent,
-        text_primary: palette.text_primary,
-        text_secondary: palette.text_secondary,
-        text_on_accent: palette.text_on_accent,
-        font_size: 12.5,
-        line_height: 17.0,
-        ..core_ui::Theme::lxqt_dark()
-    };
-    // Opening release must not also select the row under the newly opened popup.
-    let mut popup_input = input.clone();
-    if !was_open {
-        popup_input.pointer_just_released = false;
     }
     let mut list = ListWidget::new(rect, &[]);
     list.focused = true;
@@ -366,6 +541,7 @@ pub(crate) fn draw_settings_tab(
     input: &InputState,
     lang: Language,
     ui_blocked: bool,
+    bump: &Bump,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
     let es = matches!(lang, Language::Es);
@@ -1285,6 +1461,7 @@ pub(crate) fn draw_settings_tab(
             input,
             es,
             dropdown_was_open,
+            bump,
         );
     }
     action
@@ -1319,9 +1496,9 @@ fn draw_font_appearance(
             "Font family"
         },
         if es {
-            "Pulsa para elegir otra fuente instalada"
+            "Pulsa para buscar y elegir una fuente del sistema"
         } else {
-            "Click to choose another installed font"
+            "Click to search and choose a system font"
         },
         prof.font_face.as_str(),
         input,
@@ -1478,9 +1655,9 @@ fn draw_profile_editor(
             "Font family"
         },
         if es {
-            "Pulsa para elegir otra fuente instalada"
+            "Pulsa para buscar y elegir una fuente del sistema"
         } else {
-            "Click to choose another installed font"
+            "Click to search and choose a system font"
         },
         prof.font_face.as_str(),
         input,
@@ -1937,6 +2114,7 @@ mod tests {
         let palette = WtPalette::new(true);
         let area = UiRect::new(0.0, 0.0, 1100.0, 800.0);
         let card = UiRect::new(268.0, 62.0, 768.0, 58.0);
+        let bump = Bump::new();
         state.dropdown = Some(SettingsDropdown::new(DropdownKind::Language, card));
         draw_settings_dropdown(
             &mut canvas,
@@ -1947,6 +2125,7 @@ mod tests {
             &InputState::new(),
             true,
             false,
+            &bump,
         );
         let original = state.draft.language;
         let down = InputState {
@@ -1962,6 +2141,7 @@ mod tests {
             &down,
             true,
             true,
+            &bump,
         );
         assert_eq!(state.draft.language, original);
         assert!(!state.dirty);
@@ -1978,6 +2158,7 @@ mod tests {
             &escape,
             true,
             true,
+            &bump,
         );
         assert!(!state.dropdown_open());
         assert_eq!(state.draft.language, original);
@@ -1999,6 +2180,7 @@ mod tests {
             &enter,
             true,
             true,
+            &bump,
         );
         assert!(!state.dropdown_open());
         assert!(state.dirty);
@@ -2028,6 +2210,7 @@ mod tests {
             &outside,
             Language::Es,
             false,
+            &bump,
         );
         assert!(!state.dropdown_open());
         assert_eq!(state.section, section);
@@ -2042,6 +2225,7 @@ mod tests {
         state.section = SettingsSection::ProfileDefaults;
         state.fonts = vec![InlineStr::from_str_truncate("DejaVu Sans Mono")];
         state.draft.profiles[0].font_face = InlineStr::from_str_truncate("Custom Mono");
+        let bump = Bump::new();
         let input = InputState {
             pointer_pos: (900.0, 220.0),
             pointer_just_released: true,
@@ -2058,11 +2242,12 @@ mod tests {
             &input,
             Language::Es,
             false,
+            &bump,
         );
         assert!(state.dropdown_open());
         assert!(!state.dirty);
         let popup_input = InputState {
-            pointer_pos: (900.0, 250.0),
+            pointer_pos: (900.0, 290.0),
             pointer_just_released: true,
             ..InputState::new()
         };
@@ -2075,6 +2260,7 @@ mod tests {
             &popup_input,
             Language::Es,
             false,
+            &bump,
         );
         assert!(!state.dropdown_open());
         assert!(state.dirty);
@@ -2086,5 +2272,111 @@ mod tests {
         let restored = WtSettings::from_json_str(&state.draft.to_json_string()).unwrap();
         assert_eq!(restored.defaults.font_face, state.draft.defaults.font_face);
         assert_eq!(restored.profiles, state.draft.profiles);
+    }
+
+    #[test]
+    fn font_selector_search_filters_and_selects_with_keyboard() {
+        let mut text = TextEngine::new();
+        let settings = WtSettings::default();
+        let mut state = SettingsUiState::from_settings_with_fonts(
+            &settings,
+            vec![
+                InlineStr::from_str_truncate("Arial"),
+                InlineStr::from_str_truncate("Hack Nerd Font"),
+                InlineStr::from_str_truncate("JetBrainsMono Nerd Font"),
+                InlineStr::from_str_truncate("Noto Sans"),
+            ],
+        );
+        let mut canvas = SurfaceCanvas::new(1100, 800).unwrap();
+        let palette = WtPalette::new(true);
+        let area = UiRect::new(0.0, 0.0, 1100.0, 800.0);
+        let card = UiRect::new(268.0, 128.0, 768.0, 58.0);
+        let bump = Bump::new();
+        state.dropdown = Some(SettingsDropdown::new(DropdownKind::Font, card));
+
+        draw_settings_dropdown(
+            &mut canvas,
+            &mut text,
+            &palette,
+            &mut state,
+            area,
+            &InputState::new(),
+            true,
+            false,
+            &bump,
+        );
+        assert!(state.dropdown_open());
+
+        let mut no_match = InputState::new();
+        no_match.typed_text = InlineStr::from_str_truncate("zzz");
+        draw_settings_dropdown(
+            &mut canvas,
+            &mut text,
+            &palette,
+            &mut state,
+            area,
+            &no_match,
+            true,
+            true,
+            &bump,
+        );
+        assert!(state.dropdown_open());
+        assert!(state.dropdown.as_ref().unwrap().filtered.is_empty());
+
+        for _ in 0..3 {
+            let bs = InputState {
+                key_backspace: true,
+                ..InputState::new()
+            };
+            draw_settings_dropdown(
+                &mut canvas,
+                &mut text,
+                &palette,
+                &mut state,
+                area,
+                &bs,
+                true,
+                true,
+                &bump,
+            );
+        }
+
+        let mut type_mono = InputState::new();
+        type_mono.typed_text = InlineStr::from_str_truncate("mono");
+        draw_settings_dropdown(
+            &mut canvas,
+            &mut text,
+            &palette,
+            &mut state,
+            area,
+            &type_mono,
+            true,
+            true,
+            &bump,
+        );
+        let filtered = &state.dropdown.as_ref().unwrap().filtered;
+        assert_eq!(filtered, &[2]);
+
+        let enter = InputState {
+            key_enter: true,
+            ..InputState::new()
+        };
+        draw_settings_dropdown(
+            &mut canvas,
+            &mut text,
+            &palette,
+            &mut state,
+            area,
+            &enter,
+            true,
+            true,
+            &bump,
+        );
+        assert!(!state.dropdown_open());
+        assert!(state.dirty);
+        assert_eq!(
+            state.draft.defaults.font_face.as_str(),
+            "JetBrainsMono Nerd Font"
+        );
     }
 }

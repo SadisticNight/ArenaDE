@@ -1,10 +1,13 @@
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::time::Instant;
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use core_arena::InlineStr;
+use core_ui::WakeHandle;
 
 pub const HISTORY_LEN: usize = 60;
 
@@ -200,6 +203,7 @@ pub struct GpuMetrics {
     pub temp_c: Option<i32>,
 }
 
+#[derive(Clone)]
 pub struct SystemTelemetry {
     pub cpu: CpuMetrics,
     pub mem: MemMetrics,
@@ -211,9 +215,15 @@ pub struct SystemTelemetry {
     tick_count: u64,
 }
 
+impl Default for SystemTelemetry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SystemTelemetry {
-    pub fn new(live: bool) -> Self {
-        let mut t = Self {
+    pub fn new() -> Self {
+        Self {
             cpu: CpuMetrics::default(),
             mem: MemMetrics::default(),
             disks: Vec::new(),
@@ -222,12 +232,7 @@ impl SystemTelemetry {
             has_nvidia_smi: false,
             last_sample: Instant::now(),
             tick_count: 0,
-        };
-        if live {
-            t.init_static();
-            t.sample();
         }
-        t
     }
 
     fn init_static(&mut self) {
@@ -238,7 +243,7 @@ impl SystemTelemetry {
         self.has_nvidia_smi = command_exists("nvidia-smi");
     }
 
-    pub fn sample(&mut self) {
+    fn sample(&mut self) {
         let now = Instant::now();
         let dt_secs = if self.tick_count == 0 {
             1.0
@@ -260,6 +265,101 @@ impl SystemTelemetry {
 
         self.last_sample = now;
         self.tick_count += 1;
+    }
+}
+
+fn publish_snapshot(
+    latest: &Arc<Mutex<Option<SystemTelemetry>>>,
+    waker: &Arc<OnceLock<WakeHandle>>,
+    snapshot: SystemTelemetry,
+) {
+    if let Ok(mut guard) = latest.lock() {
+        *guard = Some(snapshot);
+    }
+    if let Some(w) = waker.get() {
+        w.wake();
+    }
+}
+
+pub struct TelemetryWorker {
+    trigger_tx: mpsc::SyncSender<()>,
+    latest: Arc<Mutex<Option<SystemTelemetry>>>,
+    waker: Arc<OnceLock<WakeHandle>>,
+}
+
+impl TelemetryWorker {
+    pub fn spawn(refresh_interval: Duration) -> Self {
+        let (trigger_tx, trigger_rx) = mpsc::sync_channel(1);
+        let latest = Arc::new(Mutex::new(None));
+        let waker = Arc::new(OnceLock::<WakeHandle>::new());
+
+        let worker_latest = Arc::clone(&latest);
+        let worker_waker = Arc::clone(&waker);
+        let run = move || {
+            let mut telemetry = SystemTelemetry::new();
+            telemetry.init_static();
+            telemetry.sample();
+            publish_snapshot(&worker_latest, &worker_waker, telemetry.clone());
+
+            loop {
+                match trigger_rx.recv_timeout(refresh_interval) {
+                    Ok(()) => {
+                        while trigger_rx.try_recv().is_ok() {}
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+                telemetry.sample();
+                publish_snapshot(&worker_latest, &worker_waker, telemetry.clone());
+            }
+        };
+
+        if std::thread::Builder::new()
+            .name("rx-tasks-metrics".to_string())
+            .spawn(run)
+            .is_err()
+        {
+            // El hilo se gestiona por cierre del canal; si falla por nombre, no bloqueamos el arranque.
+        }
+
+        Self {
+            trigger_tx,
+            latest,
+            waker,
+        }
+    }
+
+    pub fn set_waker(&self, waker: WakeHandle) {
+        let _ = self.waker.set(waker.clone());
+        waker.wake();
+    }
+
+    pub fn request_refresh(&self) {
+        let _ = self.trigger_tx.try_send(());
+    }
+
+    pub fn poll(&self) -> Option<SystemTelemetry> {
+        self.latest.lock().ok().and_then(|mut guard| guard.take())
+    }
+
+    #[cfg(test)]
+    pub fn new_for_test() -> (Self, mpsc::Receiver<()>) {
+        let (trigger_tx, trigger_rx) = mpsc::sync_channel(1);
+        (
+            Self {
+                trigger_tx,
+                latest: Arc::new(Mutex::new(None)),
+                waker: Arc::new(OnceLock::new()),
+            },
+            trigger_rx,
+        )
+    }
+
+    #[cfg(test)]
+    pub fn push_test_snapshot(&self, snap: SystemTelemetry) {
+        if let Ok(mut guard) = self.latest.lock() {
+            *guard = Some(snap);
+        }
     }
 }
 
@@ -448,9 +548,14 @@ fn sample_cpu(cpu: &mut CpuMetrics) {
     // Current average frequency across online CPUs
     let mut khz_sum = 0.0f32;
     let mut khz_cnt = 0u32;
+    let mut path_buf = String::with_capacity(64);
     for idx in 0..cpu.logical.min(128) {
-        let p = format!("/sys/devices/system/cpu/cpu{idx}/cpufreq/scaling_cur_freq");
-        if let Ok(s) = fs::read_to_string(&p) {
+        path_buf.clear();
+        let _ = write!(
+            path_buf,
+            "/sys/devices/system/cpu/cpu{idx}/cpufreq/scaling_cur_freq"
+        );
+        if let Ok(s) = fs::read_to_string(&path_buf) {
             if let Ok(v) = s.trim().parse::<f32>() {
                 khz_sum += v;
                 khz_cnt += 1;
@@ -652,17 +757,14 @@ fn discover_disks() -> Vec<DiskMetrics> {
 }
 
 pub fn parse_diskstats_line(line: &str) -> Option<(&str, u64, u64, u64, u64, u64)> {
-    let cols: Vec<&str> = line.split_whitespace().collect();
-    if cols.len() < 14 {
-        return None;
-    }
-    let name = cols[2];
-    let reads_completed = cols[3].parse::<u64>().ok()?;
-    let read_sectors = cols[5].parse::<u64>().ok()?;
-    let writes_completed = cols[7].parse::<u64>().ok()?;
-    let write_sectors = cols[9].parse::<u64>().ok()?;
-    let io_ms = cols[12].parse::<u64>().ok()?;
-    let weighted_ms = cols[13].parse::<u64>().ok()?;
+    let mut cols = line.split_whitespace();
+    let name = cols.nth(2)?;
+    let reads_completed = cols.next()?.parse::<u64>().ok()?;
+    let read_sectors = cols.nth(1)?.parse::<u64>().ok()?;
+    let writes_completed = cols.nth(1)?.parse::<u64>().ok()?;
+    let write_sectors = cols.nth(1)?.parse::<u64>().ok()?;
+    let io_ms = cols.nth(2)?.parse::<u64>().ok()?;
+    let weighted_ms = cols.next()?.parse::<u64>().ok()?;
     Some((
         name,
         reads_completed + writes_completed,
@@ -808,13 +910,12 @@ fn refresh_net_ips(nets: &mut [NetMetrics]) {
         net.ipv6 = InlineStr::from_str_truncate("-");
     }
     for line in text.lines() {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() < 4 {
-            continue;
-        }
-        let iface = cols[1];
-        let family = cols[2];
-        let addr = cols[3].split('/').next().unwrap_or(cols[3]);
+        let mut cols = line.split_whitespace();
+        let Some(_) = cols.next() else { continue };
+        let Some(iface) = cols.next() else { continue };
+        let Some(family) = cols.next() else { continue };
+        let Some(addr_raw) = cols.next() else { continue };
+        let addr = addr_raw.split('/').next().unwrap_or(addr_raw);
         if let Some(net) = nets.iter_mut().find(|n| n.iface.as_str() == iface) {
             if family == "inet" && net.ipv4.as_str() == "-" {
                 net.ipv4 = InlineStr::from_str_truncate(addr);
@@ -906,10 +1007,11 @@ fn read_hwmon_temp(dev_path: &Path) -> Option<i32> {
 
 fn sample_gpus(gpus: &mut [GpuMetrics], mem: &MemMetrics, has_nvidia_smi: bool) {
     let shared_total = (mem.total_kb / 2) * 1024;
+    let mut path_buf = String::with_capacity(64);
     for gpu in gpus.iter_mut() {
-        let dev_path = Path::new("/sys/class/drm")
-            .join(format!("card{}", gpu.index))
-            .join("device");
+        path_buf.clear();
+        let _ = write!(path_buf, "/sys/class/drm/card{}/device", gpu.index);
+        let dev_path = Path::new(&path_buf);
 
         if let Ok(raw) = fs::read_to_string(dev_path.join("gpu_busy_percent")) {
             if let Ok(v) = raw.trim().parse::<f32>() {
@@ -922,7 +1024,7 @@ fn sample_gpus(gpus: &mut [GpuMetrics], mem: &MemMetrics, has_nvidia_smi: bool) 
         if let Ok(raw) = fs::read_to_string(dev_path.join("mem_info_vram_total")) {
             gpu.vram_total_bytes = raw.trim().parse().unwrap_or(gpu.vram_total_bytes);
         }
-        if let Some(t) = read_hwmon_temp(&dev_path) {
+        if let Some(t) = read_hwmon_temp(dev_path) {
             gpu.temp_c = Some(t);
         }
         gpu.shared_total_bytes = shared_total;
@@ -939,17 +1041,32 @@ fn sample_gpus(gpus: &mut [GpuMetrics], mem: &MemMetrics, has_nvidia_smi: bool) 
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout);
                 for (i, line) in text.lines().enumerate() {
-                    let cols: Vec<&str> = line.split(',').map(str::trim).collect();
-                    if cols.len() < 6 {
+                    let mut cols = line.split(',').map(str::trim);
+                    let (
+                        Some(name),
+                        Some(busy),
+                        Some(vram_used),
+                        Some(vram_total),
+                        Some(temp),
+                        Some(driver),
+                    ) = (
+                        cols.next(),
+                        cols.next(),
+                        cols.next(),
+                        cols.next(),
+                        cols.next(),
+                        cols.next(),
+                    )
+                    else {
                         continue;
-                    }
+                    };
                     if let Some(gpu) = gpus.get_mut(i) {
-                        gpu.name = InlineStr::from_str_truncate(cols[0]);
-                        gpu.busy_pct = cols[1].parse::<f32>().unwrap_or(0.0).clamp(0.0, 100.0);
-                        gpu.vram_used_bytes = cols[2].parse::<u64>().unwrap_or(0) * 1024 * 1024;
-                        gpu.vram_total_bytes = cols[3].parse::<u64>().unwrap_or(0) * 1024 * 1024;
-                        gpu.temp_c = cols[4].parse::<i32>().ok();
-                        gpu.driver = InlineStr::from_str_truncate(cols[5]);
+                        gpu.name = InlineStr::from_str_truncate(name);
+                        gpu.busy_pct = busy.parse::<f32>().unwrap_or(0.0).clamp(0.0, 100.0);
+                        gpu.vram_used_bytes = vram_used.parse::<u64>().unwrap_or(0) * 1024 * 1024;
+                        gpu.vram_total_bytes = vram_total.parse::<u64>().unwrap_or(0) * 1024 * 1024;
+                        gpu.temp_c = temp.parse::<i32>().ok();
+                        gpu.driver = InlineStr::from_str_truncate(driver);
                     }
                 }
             }

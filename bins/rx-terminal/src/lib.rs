@@ -1507,7 +1507,11 @@ impl Tab {
         tab
     }
 
-    fn settings_tab(settings: &WtSettings, terminal_text: &TextEngine) -> Self {
+    fn settings_tab(
+        settings: &WtSettings,
+        terminal_text: &TextEngine,
+        cached_fonts: Option<&[InlineStr<128>]>,
+    ) -> Self {
         let mut pane = Pane::new(
             0,
             None,
@@ -1515,6 +1519,10 @@ impl Tab {
             &Appearance::default(),
         );
         pane.closed = false;
+        let settings_state = match cached_fonts {
+            Some(fonts) => SettingsUiState::from_settings_with_fonts(settings, fonts.to_vec()),
+            None => SettingsUiState::from_settings(settings, terminal_text),
+        };
         Self {
             tree: LayoutNode::Leaf(0),
             active_pane: 0,
@@ -1527,7 +1535,7 @@ impl Tab {
             custom_title: None,
             tab_color: None,
             is_settings: true,
-            settings_ui: Some(SettingsUiState::from_settings(settings, terminal_text)),
+            settings_ui: Some(settings_state),
         }
     }
 
@@ -1641,6 +1649,8 @@ struct Terminal {
     rename_selected: bool,
     rename_cursor: usize,
     export_rx: Option<Receiver<String>>,
+    system_fonts: Option<Vec<InlineStr<128>>>,
+    font_scan_rx: Option<Receiver<Vec<InlineStr<128>>>>,
     dragging_tab: Option<(usize, f32)>,
     scrollbar_drag: Option<(u32, UiRect)>,
     palette_state: CommandPaletteState,
@@ -1808,6 +1818,8 @@ impl Terminal {
             rename_selected: false,
             rename_cursor: 0,
             export_rx: None,
+            system_fonts: None,
+            font_scan_rx: None,
             dragging_tab: None,
             scrollbar_drag: None,
             palette_state: CommandPaletteState::default(),
@@ -2019,8 +2031,23 @@ impl Terminal {
         if self.tabs.len() >= MAX_TABS {
             return;
         }
-        self.tabs
-            .push(Tab::settings_tab(&self.settings, &self.terminal_text));
+        if self.system_fonts.is_none() && self.font_scan_rx.is_none() {
+            let waker = self.waker.clone();
+            let (tx, rx) = mpsc::channel::<Vec<InlineStr<128>>>();
+            self.font_scan_rx = Some(rx);
+            thread::spawn(move || {
+                let fonts = TextEngine::discover_system_font_families();
+                let _ = tx.send(fonts);
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            });
+        }
+        self.tabs.push(Tab::settings_tab(
+            &self.settings,
+            &self.terminal_text,
+            self.system_fonts.as_deref(),
+        ));
         self.active_tab = self.tabs.len() - 1;
         self.sync_title();
     }
@@ -2141,7 +2168,9 @@ impl Terminal {
             || self.appearance.font_family != appearance.font_family
             || self.appearance.font_files != appearance.font_files
         {
-            self.terminal_text = TextEngine::new();
+            if self.appearance.font_files != appearance.font_files {
+                self.terminal_text = TextEngine::new();
+            }
             self.terminal_text.set_terminal_fonts(
                 appearance.font_family.as_str(),
                 appearance.font_files.as_str(),
@@ -3892,6 +3921,22 @@ impl XdgAppHandler for Terminal {
                 Err(TryRecvError::Empty) => {}
             }
         }
+        if let Some(rx) = &self.font_scan_rx {
+            match rx.try_recv() {
+                Ok(fonts) => {
+                    for tab in &mut self.tabs {
+                        if let Some(st) = tab.settings_ui.as_mut() {
+                            st.set_fonts(fonts.clone());
+                        }
+                    }
+                    self.system_fonts = Some(fonts);
+                    self.font_scan_rx = None;
+                    changed = true;
+                }
+                Err(TryRecvError::Disconnected) => self.font_scan_rx = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
         if self.reload_appearance {
             self.reload_appearance = false;
             let (settings, err) = WtSettings::load_or_create();
@@ -4058,6 +4103,7 @@ impl XdgAppHandler for Terminal {
                     input,
                     lang,
                     ui_blocked,
+                    bump,
                 );
             }
         } else {

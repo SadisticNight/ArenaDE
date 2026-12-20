@@ -4,13 +4,13 @@ use core_arena::{Bump, CycleArena, FixedSlotArena, InlineStr, SlotId};
 use core_ui::{
     run_layer_app, Anchor, ArenaConfig, ColorRgba, IconCache, InputState, KeyboardInteractivity,
     Layer, LayerAppHandler, LayerSurfaceConfig, LocalTimezone, RectWidget, SurfaceCanvas,
-    TextAlign, TextEngine, Theme, UiRect,
+    TextAlign, TextEngine, Theme, UiRect, WakeHandle,
 };
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
@@ -55,7 +55,7 @@ pub struct HistorySlot {
     pub summary: InlineStr<96>,
     pub body: InlineStr<160>,
     pub time_hm: InlineStr<12>,
-    pub icon: InlineStr<192>,
+    pub icon: core_ui::IconRef,
     pub image: InlineStr<256>,
 }
 fn runtime_file(name: &str) -> PathBuf {
@@ -78,8 +78,15 @@ fn unix_now() -> u64 {
 fn field(s: &str) -> String {
     s.replace(['\t', '\r', '\n'], " ")
 }
-pub fn append_history_entry(app: &str, summary: &str, body: &str, icon: &str, image: &str) {
-    let (h, m, _) = LocalTimezone::load_system().now_local_hms();
+pub fn append_history_entry(
+    tz: &LocalTimezone,
+    app: &str,
+    summary: &str,
+    body: &str,
+    icon: &str,
+    image: &str,
+) {
+    let (h, m, _) = tz.now_local_hms();
     let existing = std::fs::read_to_string(history_path()).unwrap_or_default();
     let mut lines: Vec<&str> = existing.lines().collect();
     if lines.len() > 15 {
@@ -170,6 +177,205 @@ fn thumbnail(path: &str) -> Option<Pixmap> {
     );
     Some(dst)
 }
+const MAX_PREVIEWS: usize = 16;
+
+struct PreviewSlot {
+    occupied: bool,
+    path: InlineStr<256>,
+    pixmap: Option<Pixmap>,
+    pending: bool,
+    last_used: u64,
+}
+
+impl PreviewSlot {
+    fn empty() -> Self {
+        Self {
+            occupied: false,
+            path: InlineStr::new(),
+            pixmap: None,
+            pending: false,
+            last_used: 0,
+        }
+    }
+}
+
+struct PreviewWorker {
+    tx: mpsc::SyncSender<InlineStr<256>>,
+    rx: mpsc::Receiver<(InlineStr<256>, Option<Pixmap>)>,
+    waker: Arc<OnceLock<WakeHandle>>,
+}
+
+struct PreviewCache {
+    slots: [PreviewSlot; MAX_PREVIEWS],
+    tick: u64,
+    worker: Option<PreviewWorker>,
+}
+
+impl PreviewCache {
+    fn new(background: bool) -> Self {
+        let worker = if background {
+            let (tx, requests) = mpsc::sync_channel::<InlineStr<256>>(MAX_PREVIEWS);
+            let (results, rx) = mpsc::sync_channel::<(InlineStr<256>, Option<Pixmap>)>(MAX_PREVIEWS);
+            let waker = Arc::new(OnceLock::<WakeHandle>::new());
+            let worker_waker = Arc::clone(&waker);
+            std::thread::spawn(move || {
+                while let Ok(path) = requests.recv() {
+                    let loaded = thumbnail(path.as_str());
+                    if results.send((path, loaded)).is_err() {
+                        break;
+                    }
+                    if let Some(w) = worker_waker.get() {
+                        w.wake();
+                    }
+                }
+            });
+            Some(PreviewWorker { tx, rx, waker })
+        } else {
+            None
+        };
+        Self {
+            slots: std::array::from_fn(|_| PreviewSlot::empty()),
+            tick: 0,
+            worker,
+        }
+    }
+
+    fn set_waker(&self, waker: WakeHandle) {
+        if let Some(worker) = &self.worker {
+            let _ = worker.waker.set(waker);
+        }
+    }
+
+    fn poll(&mut self) -> bool {
+        let mut changed = false;
+        loop {
+            let result = self.worker.as_ref().and_then(|w| w.rx.try_recv().ok());
+            let Some((path, pm)) = result else {
+                break;
+            };
+            self.tick = self.tick.wrapping_add(1);
+            let tick = self.tick;
+            if let Some(slot) = self
+                .slots
+                .iter_mut()
+                .find(|s| s.occupied && s.path.as_str() == path.as_str())
+            {
+                slot.pixmap = pm;
+                slot.pending = false;
+                slot.last_used = tick;
+            } else {
+                let idx = self.evict_or_empty_idx();
+                self.slots[idx] = PreviewSlot {
+                    occupied: true,
+                    path,
+                    pixmap: pm,
+                    pending: false,
+                    last_used: tick,
+                };
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    fn evict_or_empty_idx(&self) -> usize {
+        if let Some(idx) = self.slots.iter().position(|s| !s.occupied) {
+            return idx;
+        }
+        let mut best_idx = 0usize;
+        let mut best_tick = u64::MAX;
+        for (i, slot) in self.slots.iter().enumerate() {
+            if !slot.pending && slot.last_used < best_tick {
+                best_tick = slot.last_used;
+                best_idx = i;
+            }
+        }
+        best_idx
+    }
+
+    fn clear(&mut self) {
+        for slot in &mut self.slots {
+            *slot = PreviewSlot::empty();
+        }
+    }
+
+    fn get_or_request(&mut self, path: &str) -> Option<&Pixmap> {
+        if path.is_empty() {
+            return None;
+        }
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        if let Some(idx) = self
+            .slots
+            .iter()
+            .position(|s| s.occupied && s.path.as_str() == path)
+        {
+            self.slots[idx].last_used = tick;
+            return self.slots[idx].pixmap.as_ref();
+        }
+        if let Some(worker) = &self.worker {
+            let key = InlineStr::<256>::from_str_truncate(path);
+            if worker.tx.try_send(key).is_ok() {
+                let idx = self.evict_or_empty_idx();
+                self.slots[idx] = PreviewSlot {
+                    occupied: true,
+                    path: key,
+                    pixmap: None,
+                    pending: true,
+                    last_used: tick,
+                };
+            }
+        }
+        None
+    }
+}
+
+pub struct FocusCache {
+    path: PathBuf,
+    modified: Option<(Option<SystemTime>, u64)>,
+    end: Option<u64>,
+}
+
+impl FocusCache {
+    pub fn new() -> Self {
+        Self {
+            path: focus_path(),
+            modified: None,
+            end: None,
+        }
+    }
+
+    pub fn refresh(&mut self) -> (Option<u64>, bool) {
+        let prev = self.end;
+        let meta = std::fs::metadata(&self.path)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()));
+        if meta != self.modified {
+            self.modified = meta;
+            if meta.is_some() {
+                let parsed = std::fs::read_to_string(&self.path)
+                    .ok()
+                    .and_then(|raw| raw.split_whitespace().next()?.parse::<u64>().ok());
+                self.end = parsed.filter(|&e| e > unix_now());
+            } else {
+                self.end = None;
+            }
+        } else if self.end.is_some_and(|e| e <= unix_now()) {
+            self.end = None;
+        }
+        (self.end, self.end != prev)
+    }
+
+    pub fn is_active(&mut self) -> bool {
+        self.refresh().0.is_some()
+    }
+
+    pub fn clear(&mut self) {
+        self.modified = None;
+        self.end = None;
+    }
+}
+
 fn center_socket_path() -> Option<PathBuf> {
     Some(core_ui::security::runtime_dir()?.join("rx-notify-center.sock"))
 }
@@ -182,7 +388,7 @@ fn try_toggle_existing_center() -> bool {
     }
     false
 }
-fn spawn_center_listener() -> Arc<AtomicBool> {
+fn spawn_center_listener(waker: Arc<OnceLock<WakeHandle>>) -> Arc<AtomicBool> {
     let flag = Arc::new(AtomicBool::new(false));
     let Some(path) = center_socket_path() else {
         return flag;
@@ -199,6 +405,9 @@ fn spawn_center_listener() -> Arc<AtomicBool> {
                 let mut buf = [0u8; 16];
                 let _ = s.read(&mut buf);
                 f.store(true, Ordering::Relaxed);
+                if let Some(w) = waker.get() {
+                    w.wake();
+                }
             }
             let _ = std::fs::remove_file(path);
         });
@@ -226,8 +435,10 @@ pub struct ActionCenterApp {
     pub history: FixedSlotArena<HistorySlot, 16>,
     pub expanded: bool,
     pub dnd: bool,
+    configured_dnd: bool,
     live_system: bool,
     close_flag: Arc<AtomicBool>,
+    close_waker: Arc<OnceLock<WakeHandle>>,
     closing: bool,
     next_anim_frame: Option<Instant>,
     slide_offset: f32,
@@ -242,17 +453,30 @@ pub struct ActionCenterApp {
     menu_card: Option<SlotId>,
     icons: IconCache,
     fluent: [InlineStr<192>; 7],
-    previews: [Option<Pixmap>; 16],
-    pending: Option<Pending>,
+    previews: PreviewCache,
+    pending: [Option<Pending>; 4],
+    pending_len: usize,
+    history_file: PathBuf,
     modified: Option<SystemTime>,
+    focus: FocusCache,
     focus_minutes: u32,
     focus_end: Option<u64>,
+    last_focus_sec: Option<u64>,
     keyboard_focus: usize,
     last_h: f32,
     redraw: bool,
 }
 impl ActionCenterApp {
+    #[cfg(test)]
     pub fn new(live_system: bool, close_flag: Arc<AtomicBool>) -> Self {
+        Self::new_with_waker(live_system, close_flag, Arc::new(OnceLock::new()))
+    }
+
+    fn new_with_waker(
+        live_system: bool,
+        close_flag: Arc<AtomicBool>,
+        close_waker: Arc<OnceLock<WakeHandle>>,
+    ) -> Self {
         let cfg = ArenaConfig::load_or_default();
         let tz = LocalTimezone::load_system();
         let (y, m, d, _) = tz.now_local_ymd();
@@ -273,12 +497,19 @@ impl ActionCenterApp {
             };
             InlineStr::from_str_truncate(&path.canonicalize().unwrap_or(path).to_string_lossy())
         });
+        let icons = if live_system {
+            IconCache::new_persistent_background(cfg.icon_theme.as_str())
+        } else {
+            IconCache::new(cfg.icon_theme.as_str())
+        };
         let mut app = Self {
             history: FixedSlotArena::new(),
             expanded: true,
             dnd: cfg.notify_dnd,
+            configured_dnd: cfg.notify_dnd,
             live_system,
             close_flag,
+            close_waker,
             closing: false,
             next_anim_frame: None,
             slide_offset: if live_system { 360.0 } else { 0.0 },
@@ -291,20 +522,27 @@ impl ActionCenterApp {
             expanded_app: InlineStr::new(),
             expanded_cards: [None; 16],
             menu_card: None,
-            icons: IconCache::new(cfg.icon_theme.as_str()),
+            icons,
             fluent,
-            previews: std::array::from_fn(|_| None),
-            pending: None,
+            previews: PreviewCache::new(live_system),
+            pending: [None; 4],
+            pending_len: 0,
+            history_file: history_path(),
             modified: None,
+            focus: FocusCache::new(),
             focus_minutes: 30,
             focus_end: None,
+            last_focus_sec: None,
             keyboard_focus: 0,
             last_h: 0.0,
             redraw: false,
         };
         if live_system {
             app.reload();
-            app.focus_end = read_focus();
+            let (focus, _) = app.focus.refresh();
+            app.focus_end = focus;
+            app.last_focus_sec = focus.map(|e| e.saturating_sub(unix_now()));
+            app.dnd = app.configured_dnd || focus.is_some();
         } else {
             let _ = app.history.insert(HistorySlot {
                 app_name: InlineStr::from_str_truncate("ArenaDE"),
@@ -319,15 +557,26 @@ impl ActionCenterApp {
         }
         app
     }
+    fn push_pending_into(
+        pending: &mut [Option<Pending>],
+        pending_len: &mut usize,
+        action: Pending,
+    ) {
+        if *pending_len < pending.len() {
+            pending[*pending_len] = Some(action);
+            *pending_len += 1;
+        } else {
+            pending[pending.len() - 1] = Some(action);
+        }
+    }
+    fn push_pending(&mut self, action: Pending) {
+        Self::push_pending_into(&mut self.pending, &mut self.pending_len, action);
+    }
     fn reload(&mut self) {
         load_history(&mut self.history);
-        self.modified = std::fs::metadata(history_path())
+        self.modified = std::fs::metadata(&self.history_file)
             .ok()
             .and_then(|m| m.modified().ok());
-        self.previews = std::array::from_fn(|_| None);
-        for (i, (_, s)) in self.history.iter().enumerate() {
-            self.previews[i] = thumbnail(s.image.as_str());
-        }
     }
     fn draw_triangle_up(c: &mut SurfaceCanvas, cx: f32, cy: f32, color: ColorRgba) {
         for row in 0..5 {
@@ -461,6 +710,7 @@ impl ActionCenterApp {
             self.month = m;
             self.selected = (y, m, d);
             self.calendar_view = CalendarView::Days;
+            self.redraw = true;
         }
         if self.icon_button(
             c,
@@ -473,6 +723,7 @@ impl ActionCenterApp {
             theme.text_primary,
         ) {
             self.expanded = !self.expanded;
+            self.redraw = true;
             return;
         }
         c.fill_rect(
@@ -504,11 +755,15 @@ impl ActionCenterApp {
             if input.pointer_just_released
                 && title_r.contains(input.pointer_pos.0, input.pointer_pos.1)
             {
-                self.calendar_view = match self.calendar_view {
+                let next_view = match self.calendar_view {
                     CalendarView::Days => CalendarView::Months,
                     CalendarView::Months => CalendarView::Years,
                     CalendarView::Years => CalendarView::Years,
                 };
+                if next_view != self.calendar_view {
+                    self.calendar_view = next_view;
+                    self.redraw = true;
+                }
             }
             let up_r = UiRect::new(r.x + r.w - 76.0, r.y + 54.0, 28.0, 28.0);
             if up_r.contains(input.pointer_pos.0, input.pointer_pos.1) || self.keyboard_focus == 4 {
@@ -526,6 +781,7 @@ impl ActionCenterApp {
                     CalendarView::Months => self.year -= 1,
                     CalendarView::Years => self.year -= 10,
                 }
+                self.redraw = true;
             }
             let dn_r = UiRect::new(r.x + r.w - 42.0, r.y + 54.0, 28.0, 28.0);
             if dn_r.contains(input.pointer_pos.0, input.pointer_pos.1) || self.keyboard_focus == 5 {
@@ -543,6 +799,7 @@ impl ActionCenterApp {
                     CalendarView::Months => self.year += 1,
                     CalendarView::Years => self.year += 10,
                 }
+                self.redraw = true;
             }
             match self.calendar_view {
                 CalendarView::Days => {
@@ -630,6 +887,7 @@ impl ActionCenterApp {
                         );
                         if input.pointer_just_released && hovered {
                             self.selected = (cy, cm, cd);
+                            self.redraw = true;
                         }
                     }
                 }
@@ -668,6 +926,7 @@ impl ActionCenterApp {
                         if input.pointer_just_released && hovered {
                             self.month = mo;
                             self.calendar_view = CalendarView::Days;
+                            self.redraw = true;
                         }
                     }
                 }
@@ -711,6 +970,7 @@ impl ActionCenterApp {
                         if input.pointer_just_released && hovered {
                             self.year = yr;
                             self.calendar_view = CalendarView::Months;
+                            self.redraw = true;
                         }
                     }
                 }
@@ -742,6 +1002,7 @@ impl ActionCenterApp {
         ) && !active
         {
             self.focus_minutes = self.focus_minutes.saturating_sub(15).max(15);
+            self.redraw = true;
         }
         if self.icon_button(
             c,
@@ -759,6 +1020,7 @@ impl ActionCenterApp {
         ) && !active
         {
             self.focus_minutes = (self.focus_minutes + 15).min(240);
+            self.redraw = true;
         }
         let remaining = self.focus_end.map(|end| end.saturating_sub(unix_now()));
         if let Some(seconds) = remaining {
@@ -831,7 +1093,7 @@ impl ActionCenterApp {
             TextAlign::Left,
         );
         if self.hit(button, input, 8) {
-            self.pending = Some(Pending::Focus);
+            self.push_pending(Pending::Focus);
             if !self.live_system {
                 self.focus_end = if active {
                     None
@@ -844,8 +1106,23 @@ impl ActionCenterApp {
     }
 }
 impl LayerAppHandler for ActionCenterApp {
+    fn set_waker(&mut self, waker: WakeHandle) {
+        let _ = self.close_waker.set(waker.clone());
+        self.icons.set_waker(waker.clone());
+        self.previews.set_waker(waker);
+    }
+    fn poll_background(&mut self) -> bool {
+        if self.close_flag.load(Ordering::Relaxed) {
+            self.closing = true;
+            return true;
+        }
+        let mut changed = self.icons.poll();
+        changed |= self.previews.poll();
+        changed
+    }
     fn on_config_reload(&mut self, cfg: &ArenaConfig) {
-        self.dnd = cfg.notify_dnd;
+        self.configured_dnd = cfg.notify_dnd;
+        self.dnd = self.configured_dnd || self.focus_end.is_some();
         self.icons.set_theme(cfg.icon_theme.as_str());
     }
     fn on_tick(&mut self) -> bool {
@@ -854,14 +1131,19 @@ impl LayerAppHandler for ActionCenterApp {
             return true;
         }
         let mut changed = std::mem::take(&mut self.redraw);
-        if let Some(action) = self.pending.take() {
+        let pending_count = self.pending_len;
+        self.pending_len = 0;
+        for i in 0..pending_count {
+            let Some(action) = self.pending[i].take() else {
+                continue;
+            };
             changed = true;
             match action {
                 Pending::Clear => {
                     self.history.clear();
-                    self.previews = std::array::from_fn(|_| None);
+                    self.previews.clear();
                     if self.live_system {
-                        let _ = std::fs::remove_file(history_path());
+                        let _ = std::fs::remove_file(&self.history_file);
                     }
                 }
                 Pending::Remove(id) => {
@@ -937,10 +1219,13 @@ impl LayerAppHandler for ActionCenterApp {
                     }
                 }
                 Pending::Dnd => {
-                    self.dnd = !self.dnd;
+                    self.configured_dnd = !self.dnd;
+                    self.dnd = self.configured_dnd;
                     if self.live_system && self.focus_end.is_some() {
                         let _ = std::fs::remove_file(focus_path());
+                        self.focus.clear();
                         self.focus_end = None;
+                        self.last_focus_sec = None;
                     }
                     if self.live_system {
                         let mut cfg = ArenaConfig::load_or_default();
@@ -974,7 +1259,9 @@ impl LayerAppHandler for ActionCenterApp {
                     if self.live_system {
                         if self.focus_end.is_some() {
                             let _ = std::fs::remove_file(focus_path());
+                            self.focus.clear();
                             self.focus_end = None;
+                            self.last_focus_sec = None;
                         } else {
                             let _ = core_ui::applet_command("rx-notify")
                                 .args(["--focus-timer", &self.focus_minutes.to_string()])
@@ -989,17 +1276,25 @@ impl LayerAppHandler for ActionCenterApp {
             }
         }
         if self.live_system {
-            let modified = std::fs::metadata(history_path())
+            let modified = std::fs::metadata(&self.history_file)
                 .ok()
                 .and_then(|m| m.modified().ok());
             if modified != self.modified {
                 self.reload();
                 changed = true;
             }
-            let focus = read_focus();
-            changed |= focus != self.focus_end || focus.is_some();
+            let (focus, focus_changed) = self.focus.refresh();
+            let focus_sec = focus.map(|end| end.saturating_sub(unix_now()));
+            if focus_changed || focus_sec != self.last_focus_sec {
+                changed = true;
+            }
             self.focus_end = focus;
-            self.dnd = ArenaConfig::load_or_default().notify_dnd || focus.is_some();
+            self.last_focus_sec = focus_sec;
+            let next_dnd = self.configured_dnd || focus.is_some();
+            if next_dnd != self.dnd {
+                self.dnd = next_dnd;
+                changed = true;
+            }
         }
         if self.slide_offset > 0.5 {
             self.slide_offset *= 0.68;
@@ -1013,7 +1308,7 @@ impl LayerAppHandler for ActionCenterApp {
         changed
     }
     fn next_timer_timeout(&self) -> Option<Duration> {
-        if self.redraw || self.pending.is_some() {
+        if self.redraw || self.pending_len > 0 {
             Some(Duration::ZERO)
         } else {
             self.next_anim_frame
@@ -1056,16 +1351,9 @@ impl LayerAppHandler for ActionCenterApp {
         {
             return false;
         }
-        if input.pointer_just_released
-            || input.scroll_delta_y != 0.0
-            || input.key_tab
-            || input.key_enter
-            || input.key_space
-        {
-            self.redraw = true;
-        }
         if input.key_tab {
             self.keyboard_focus = (self.keyboard_focus + if input.mod_shift { 8 } else { 1 }) % 9;
+            self.redraw = true;
         }
         let w = c.width() as f32;
         let h = c.height() as f32;
@@ -1104,10 +1392,10 @@ impl LayerAppHandler for ActionCenterApp {
                 theme.text_on_accent,
             );
             if self.hit(dnd, input, 0) {
-                self.pending = Some(Pending::Dnd);
+                self.push_pending(Pending::Dnd);
             }
         } else if self.icon_button(c, input, theme, dnd, 0, 0, true, theme.text_primary) {
-            self.pending = Some(Pending::Dnd);
+            self.push_pending(Pending::Dnd);
         }
         let clear = UiRect::new(nx + w - 104.0, ny + 12.0, 88.0, 28.0);
         if !self.history.is_empty() {
@@ -1133,7 +1421,7 @@ impl LayerAppHandler for ActionCenterApp {
                 TextAlign::Center,
             );
             if self.hit(clear, input, 1) {
-                self.pending = Some(Pending::Clear);
+                self.push_pending(Pending::Clear);
             }
         }
         let start = if self.dnd {
@@ -1173,19 +1461,23 @@ impl LayerAppHandler for ActionCenterApp {
             );
             c.fill_rect(UiRect::new(nx + 16.0, ny + 132.0, 186.0, 1.0), theme.accent);
             if self.hit(settings, input, 2) {
-                self.pending = Some(Pending::Settings);
+                self.push_pending(Pending::Settings);
             }
             ny + 146.0
         } else {
             ny + 52.0
         };
         let bottom = notifications.y + notifications.h - 12.0;
+        let prev_offset = self.offset;
         if input.scroll_delta_y > 0.0 {
             self.offset = (self.offset + 1).min(self.history.len().saturating_sub(1));
         } else if input.scroll_delta_y < 0.0 {
             self.offset = self.offset.saturating_sub(1);
         }
         self.offset = self.offset.min(self.history.len().saturating_sub(1));
+        if self.offset != prev_offset {
+            self.redraw = true;
+        }
         if self.history.is_empty() {
             c.draw_text_system_sans(
                 t,
@@ -1204,7 +1496,7 @@ impl LayerAppHandler for ActionCenterApp {
         let mut overflow = false;
         let mut menu_overlay: Option<(UiRect, InlineStr<48>)> = None;
         let mut menu_toggled = false;
-        for (index, (id, slot)) in self.history.iter().enumerate().skip(self.offset) {
+        for (_index, (id, slot)) in self.history.iter().enumerate().skip(self.offset) {
             let new_group = !seen[..seen_len].contains(&slot.app_name);
             if !new_group && self.expanded_app != slot.app_name {
                 continue;
@@ -1223,7 +1515,8 @@ impl LayerAppHandler for ActionCenterApp {
                 34.0
             };
             let btn_h = if show_group_btn { 34.0 } else { 0.0 };
-            let image_h = if self.previews[index].is_some() {
+            let has_preview = self.previews.get_or_request(slot.image.as_str()).is_some();
+            let image_h = if has_preview {
                 let avail = bottom - y - header_h - 54.0 - body_h - btn_h - 12.0;
                 if avail >= 40.0 {
                     avail.min(148.0)
@@ -1273,7 +1566,11 @@ impl LayerAppHandler for ActionCenterApp {
                     if input.pointer_just_released
                         && close_app.contains(input.pointer_pos.0, input.pointer_pos.1)
                     {
-                        self.pending = Some(Pending::RemoveApp(slot.app_name));
+                        Self::push_pending_into(
+                            &mut self.pending,
+                            &mut self.pending_len,
+                            Pending::RemoveApp(slot.app_name),
+                        );
                     }
                 }
                 y += 28.0;
@@ -1302,8 +1599,10 @@ impl LayerAppHandler for ActionCenterApp {
             {
                 if let Some(i) = self.expanded_cards.iter().position(|s| *s == Some(id)) {
                     self.expanded_cards[i] = None;
+                    self.redraw = true;
                 } else if let Some(i) = self.expanded_cards.iter().position(Option::is_none) {
                     self.expanded_cards[i] = Some(id);
+                    self.redraw = true;
                 }
             }
             if card_hov || self.menu_card == Some(id) {
@@ -1326,6 +1625,7 @@ impl LayerAppHandler for ActionCenterApp {
                         Some(id)
                     };
                     menu_toggled = true;
+                    self.redraw = true;
                 }
                 let close = UiRect::new(r.x + r.w - 30.0, r.y + 6.0, 22.0, 22.0);
                 if close.contains(input.pointer_pos.0, input.pointer_pos.1) {
@@ -1340,7 +1640,11 @@ impl LayerAppHandler for ActionCenterApp {
                 if input.pointer_just_released
                     && close.contains(input.pointer_pos.0, input.pointer_pos.1)
                 {
-                    self.pending = Some(Pending::Remove(id));
+                    Self::push_pending_into(
+                        &mut self.pending,
+                        &mut self.pending_len,
+                        Pending::Remove(id),
+                    );
                 }
                 if self.menu_card == Some(id) {
                     menu_overlay = Some((more, slot.app_name));
@@ -1366,12 +1670,16 @@ impl LayerAppHandler for ActionCenterApp {
                 if card_expanded { 5 } else { 2 },
             );
             if image_h > 0.0 {
-                if let Some(pm) = &self.previews[index] {
+                if let Some(pm) = self.previews.get_or_request(slot.image.as_str()) {
                     let img_r = UiRect::new(r.x, r.y + 54.0 + body_h, r.w, image_h);
                     if input.pointer_just_released
                         && img_r.contains(input.pointer_pos.0, input.pointer_pos.1)
                     {
-                        self.pending = Some(Pending::OpenImage(id));
+                        Self::push_pending_into(
+                            &mut self.pending,
+                            &mut self.pending_len,
+                            Pending::OpenImage(id),
+                        );
                     }
                     c.pixmap_mut().draw_pixmap(
                         r.x as i32,
@@ -1434,6 +1742,7 @@ impl LayerAppHandler for ActionCenterApp {
             } else {
                 app
             };
+            self.redraw = true;
         }
         self.calendar(c, t, input, theme, b, calendar);
         if let Some((anchor, app_name)) = menu_overlay {
@@ -1470,16 +1779,18 @@ impl LayerAppHandler for ActionCenterApp {
             );
             if input.pointer_just_released && !menu_toggled {
                 if item1.contains(input.pointer_pos.0, input.pointer_pos.1) {
-                    self.pending = Some(Pending::MuteApp(app_name));
+                    self.push_pending(Pending::MuteApp(app_name));
                 } else if item2.contains(input.pointer_pos.0, input.pointer_pos.1) {
-                    self.pending = Some(Pending::Settings);
+                    self.push_pending(Pending::Settings);
                     self.menu_card = None;
                 } else {
                     self.menu_card = None;
+                    self.redraw = true;
                 }
             }
-        } else if input.pointer_just_released && !menu_toggled {
+        } else if input.pointer_just_released && !menu_toggled && self.menu_card.is_some() {
             self.menu_card = None;
+            self.redraw = true;
         }
         if dnd_hov {
             let tip_text = if self.dnd {
@@ -1508,18 +1819,6 @@ impl LayerAppHandler for ActionCenterApp {
         }
         true
     }
-}
-fn read_focus() -> Option<u64> {
-    let end = std::fs::read_to_string(focus_path())
-        .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()?;
-    (end > unix_now()).then_some(end)
-}
-pub fn focus_active() -> bool {
-    read_focus().is_some()
 }
 pub fn run_focus_timer(minutes: u32) {
     let end = unix_now() + minutes.clamp(5, 240) as u64 * 60;
@@ -1578,7 +1877,9 @@ pub fn run_action_center() {
         margin: (12, 12, 12, 12),
         tick_interval: Duration::from_millis(500),
     };
-    if let Err(e) = run_layer_app(layer, ActionCenterApp::new(true, spawn_center_listener())) {
+    let close_waker = Arc::new(OnceLock::new());
+    let close_flag = spawn_center_listener(Arc::clone(&close_waker));
+    if let Err(e) = run_layer_app(layer, ActionCenterApp::new_with_waker(true, close_flag, close_waker)) {
         eprintln!("rx-notify: action center Wayland error: {e}");
     }
 }

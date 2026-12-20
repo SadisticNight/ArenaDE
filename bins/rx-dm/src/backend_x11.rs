@@ -5,6 +5,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::xproto::{
     ConnectionExt, CreateWindowAux, EventMask, GrabMode, GrabStatus, ImageFormat, KeyButMask,
@@ -71,58 +72,106 @@ pub fn run(greeter_mode: bool) -> Result<(), String> {
     let max_req_bytes = conn.maximum_request_bytes();
 
     let mut last_frame = Instant::now();
+    let mut needs_redraw = true;
     loop {
-        while let Some(ev) = conn
-            .poll_for_event()
-            .map_err(|err| format!("Error leyendo eventos X11: {err}"))?
-        {
-            match ev {
-                Event::KeyPress(k) => {
-                    let evdev = (k.detail as u32).saturating_sub(8);
-                    if session.handle_key(evdev, true, k.state.contains(KeyButMask::CONTROL))
-                        == KeyAction::Unlocked
-                    {
-                        cleanup(&conn, win, gc);
-                        return Ok(());
-                    }
-                }
-                Event::KeyRelease(k) => {
-                    let evdev = (k.detail as u32).saturating_sub(8);
-                    let _ = session.handle_evdev_key(evdev, false);
-                }
-                Event::ButtonPress(b) if b.detail == 1 => {
-                    if session.handle_click(width, height, b.event_x as f32, b.event_y as f32)
-                        == KeyAction::Unlocked
-                    {
-                        cleanup(&conn, win, gc);
-                        return Ok(());
-                    }
-                }
-                Event::ButtonPress(_) | Event::MotionNotify(_) => {
-                    session.wake_prompt();
-                }
-                _ => {}
+        if drain_x11_events(&conn, &mut session, width, height, &mut needs_redraw)? {
+            cleanup(&conn, win, gc);
+            return Ok(());
+        }
+
+        if !needs_redraw {
+            let timeout = session.next_wake_timeout().map(|d| Timespec {
+                tv_sec: d.as_secs() as _,
+                tv_nsec: d.subsec_nanos() as _,
+            });
+            let wake_fd = session.auth_wake_fd();
+            let mut fds = [
+                PollFd::new(conn.stream(), PollFlags::IN),
+                PollFd::new(&wake_fd, PollFlags::IN),
+            ];
+            let _ = poll(&mut fds, timeout.as_ref());
+            if drain_x11_events(&conn, &mut session, width, height, &mut needs_redraw)? {
+                cleanup(&conn, win, gc);
+                return Ok(());
             }
         }
 
         let now = Instant::now();
         let dt = now.duration_since(last_frame).as_secs_f32();
         last_frame = now;
+        if session.advance_timers(dt) {
+            needs_redraw = true;
+        }
 
-        session.render(width, height, &mut pixels, dt);
-        put_image_chunked(
-            &conn,
-            win,
-            gc,
-            screen.root_depth,
-            width,
-            height,
-            &pixels,
-            &mut byte_buf,
-            max_req_bytes,
-        )?;
+        if needs_redraw {
+            session.draw_frame(width, height, &mut pixels);
+            put_image_chunked(
+                &conn,
+                win,
+                gc,
+                screen.root_depth,
+                width,
+                height,
+                &pixels,
+                &mut byte_buf,
+                max_req_bytes,
+            )?;
+            needs_redraw = false;
+        }
+    }
+}
 
-        thread::sleep(Duration::from_millis(16));
+fn drain_x11_events(
+    conn: &impl Connection,
+    session: &mut LockSession,
+    width: u32,
+    height: u32,
+    needs_redraw: &mut bool,
+) -> Result<bool, String> {
+    while let Some(ev) = conn
+        .poll_for_event()
+        .map_err(|err| format!("Error leyendo eventos X11: {err}"))?
+    {
+        match ev {
+            Event::Expose(_) => {
+                *needs_redraw = true;
+            }
+            Event::KeyPress(k) => {
+                let evdev = (k.detail as u32).saturating_sub(8);
+                match session.handle_key(evdev, true, k.state.contains(KeyButMask::CONTROL)) {
+                    KeyAction::Unlocked => return Ok(true),
+                    KeyAction::Redraw => *needs_redraw = true,
+                    KeyAction::None => {}
+                }
+            }
+            Event::KeyRelease(k) => {
+                let evdev = (k.detail as u32).saturating_sub(8);
+                if session.handle_evdev_key(evdev, false) == KeyAction::Redraw {
+                    *needs_redraw = true;
+                }
+            }
+            Event::ButtonPress(b) if b.detail == 1 => {
+                match session.handle_click(width, height, b.event_x as f32, b.event_y as f32) {
+                    KeyAction::Unlocked => return Ok(true),
+                    KeyAction::Redraw => *needs_redraw = true,
+                    KeyAction::None => {}
+                }
+            }
+            Event::ButtonPress(_) | Event::MotionNotify(_) => {
+                if session.wake_prompt() {
+                    *needs_redraw = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    match session.poll_auth() {
+        KeyAction::Unlocked => Ok(true),
+        KeyAction::Redraw => {
+            *needs_redraw = true;
+            Ok(false)
+        }
+        KeyAction::None => Ok(false),
     }
 }
 

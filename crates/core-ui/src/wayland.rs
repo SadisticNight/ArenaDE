@@ -1896,6 +1896,27 @@ struct XdgRunner<A: XdgAppHandler> {
 }
 
 impl<A: XdgAppHandler + 'static> XdgRunner<A> {
+    fn refresh_themed_pointer(&mut self) {
+        if self.pointer.is_none() {
+            return;
+        }
+        let Some(seat) = self.seat.clone() else {
+            return;
+        };
+        if let Some(old) = self.pointer.take() {
+            old.pointer().release();
+        }
+        self.pointer = acquire_themed_pointer(
+            &mut self.seat_state,
+            &self.compositor,
+            &self.shm,
+            &self.qh,
+            &seat,
+            self.ui.cursor_theme.as_str(),
+            self.ui.cursor_size,
+        );
+    }
+
     fn dispatch_repeated_key(&mut self, event: KeyEvent) {
         if let Some(ref mut popup) = self.active_popup {
             popup.input.push_key_event(&event);
@@ -2216,13 +2237,36 @@ fn register_config_watch_source<A: XdgAppHandler + 'static>(
     loop_handle.insert_source(
         Generic::new(dup_fd, Interest::READ, Mode::Level),
         |_, _, runner| {
+            let prev_cursor = (runner.ui.cursor_theme, runner.ui.cursor_size);
             if let Some(new_cfg) = runner.ui.check_config_reload() {
+                if (new_cfg.cursor_theme, new_cfg.cursor_size) != prev_cursor {
+                    runner.refresh_themed_pointer();
+                }
                 runner.app.on_config_reload(&new_cfg);
                 if let Some(popup) = &mut runner.active_popup {
                     popup.canvas.inherit_material(&runner.ui.canvas);
                     popup.needs_redraw = true;
                 }
             }
+            if runner.ui.config_watch.is_none() {
+                Ok(PostAction::Remove)
+            } else {
+                Ok(PostAction::Continue)
+            }
+        },
+    )?;
+    Ok(())
+}
+
+fn register_layer_config_watch_source<A: LayerAppHandler + 'static>(
+    loop_handle: &LoopHandle<'_, LayerRunner<A>>,
+    watch: &inotify::Inotify,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dup_fd = std::os::fd::AsFd::as_fd(watch).try_clone_to_owned()?;
+    loop_handle.insert_source(
+        Generic::new(dup_fd, Interest::READ, Mode::Level),
+        |_, _, runner| {
+            runner.reload_config_if_changed();
             if runner.ui.config_watch.is_none() {
                 Ok(PostAction::Remove)
             } else {
@@ -2256,16 +2300,18 @@ fn compute_xdg_dispatch_timeout(
 
 fn compute_layer_dispatch_timeout(
     pending_draw: bool,
-    base_timeout: Duration,
     next_tick_in: Duration,
     app_timer: Option<Duration>,
+    needs_config_poll: bool,
 ) -> Duration {
     if pending_draw {
-        Duration::ZERO
-    } else {
-        let base = base_timeout.min(next_tick_in).max(Duration::from_millis(1));
-        app_timer.map_or(base, |d| base.min(d))
+        return Duration::ZERO;
     }
+    let mut timeout = next_tick_in.max(Duration::from_millis(1));
+    if needs_config_poll {
+        timeout = timeout.min(Duration::from_millis(400));
+    }
+    app_timer.map_or(timeout, |d| timeout.min(d))
 }
 
 /// Runs a single-window `xdg-shell` application until `frame` returns `false` or the user closes it.
@@ -2459,7 +2505,11 @@ fn run_xdg_app_with_decorations<A: XdgAppHandler + 'static>(
         }
         if needs_config_poll && last_cfg_check.elapsed() >= Duration::from_millis(400) {
             last_cfg_check = Instant::now();
+            let prev_cursor = (runner.ui.cursor_theme, runner.ui.cursor_size);
             if let Some(new_cfg) = runner.ui.check_config_reload() {
+                if (new_cfg.cursor_theme, new_cfg.cursor_size) != prev_cursor {
+                    runner.refresh_themed_pointer();
+                }
                 runner.app.on_config_reload(&new_cfg);
                 if let Some(popup) = &mut runner.active_popup {
                     popup.canvas.inherit_material(&runner.ui.canvas);
@@ -3356,6 +3406,7 @@ struct WlrToplevelInner {
     minimized: bool,
     maximized: bool,
     opened: bool,
+    dirty: bool,
 }
 
 struct WlrToplevelUdata {
@@ -3376,6 +3427,7 @@ impl WlrToplevelUdata {
                 minimized: false,
                 maximized: false,
                 opened: false,
+                dirty: false,
             }),
         }
     }
@@ -3426,6 +3478,10 @@ struct LayerRunner<A: LayerAppHandler> {
     popup_blur_manager: Option<OrgKdeKwinBlurManager>,
     last_blur_rect: Option<Option<UiRect>>,
     output_size: (u32, u32),
+    is_panel: bool,
+    panel_hidable: bool,
+    last_panel_pos: InlineStr<16>,
+    last_panel_h: u32,
     ui: CommonUiRuntime,
     app: A,
 }
@@ -3519,6 +3575,27 @@ fn compute_plasma_position(
 }
 
 impl<A: LayerAppHandler + 'static> LayerRunner<A> {
+    fn refresh_themed_pointer(&mut self) {
+        if self.pointer.is_none() {
+            return;
+        }
+        let Some(seat) = self.seat.clone() else {
+            return;
+        };
+        if let Some(old) = self.pointer.take() {
+            old.pointer().release();
+        }
+        self.pointer = acquire_themed_pointer(
+            &mut self.seat_state,
+            &self.compositor,
+            &self.shm,
+            &self.qh,
+            &seat,
+            self.ui.cursor_theme.as_str(),
+            self.ui.cursor_size,
+        );
+    }
+
     fn sync_output_geometry(&mut self) {
         let Some(new_out) = output_logical_size(&self.output_state, self.active_output.as_ref())
         else {
@@ -3762,6 +3839,112 @@ impl<A: LayerAppHandler + 'static> LayerRunner<A> {
         }
         self.last_input_rect = Some(desired_input);
         true
+    }
+
+    fn reload_config_if_changed(&mut self) {
+        let prev_cursor = (self.ui.cursor_theme, self.ui.cursor_size);
+        if let Some(new_cfg) = self.ui.check_config_reload() {
+            if (new_cfg.cursor_theme, new_cfg.cursor_size) != prev_cursor {
+                self.refresh_themed_pointer();
+            }
+            self.app.on_config_reload(&new_cfg);
+            if let Some(popup) = &mut self.active_popup {
+                popup.canvas.inherit_material(&self.ui.canvas);
+                popup.needs_redraw = true;
+            }
+            if self.is_panel && self.panel_hidable != new_cfg.panel_hidable {
+                self.panel_hidable = new_cfg.panel_hidable;
+                if let Some(ref surface) = self.plasma_surface {
+                    let behavior = if self.panel_hidable {
+                        PanelBehavior::AutoHide
+                    } else {
+                        PanelBehavior::AlwaysVisible
+                    };
+                    surface.set_panel_behavior(behavior as u32);
+                    if let Some(role) = &self.role_surface {
+                        role.wl_surface().commit();
+                    }
+                }
+            }
+            if self.is_panel
+                && (new_cfg.panel_height != self.last_panel_h
+                    || new_cfg.panel_position != self.last_panel_pos)
+            {
+                let new_h = new_cfg.panel_height.max(48);
+                let (out_w, out_h) = (self.output_size.0.max(1), self.output_size.1.max(1));
+                let (anchor, req_w, req_h, canvas_w, canvas_h, exclusive) =
+                    match new_cfg.panel_position.as_str() {
+                        "top" => (
+                            Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+                            0,
+                            new_h,
+                            out_w,
+                            new_h,
+                            new_h as i32,
+                        ),
+                        "left" => {
+                            let w = new_h.max(36);
+                            (
+                                Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM,
+                                w,
+                                0,
+                                w,
+                                out_h,
+                                w as i32,
+                            )
+                        }
+                        "right" => {
+                            let w = new_h.max(36);
+                            (
+                                Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM,
+                                w,
+                                0,
+                                w,
+                                out_h,
+                                w as i32,
+                            )
+                        }
+                        _ => (
+                            Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+                            0,
+                            new_h,
+                            out_w,
+                            new_h,
+                            new_h as i32,
+                        ),
+                    };
+                self.anchor = anchor;
+                self.exclusive_zone = exclusive;
+                self.requested_size = (canvas_w, canvas_h);
+                match &self.role_surface {
+                    Some(LayerRoleSurface::WlrLayer(layer)) => {
+                        layer.set_anchor(anchor);
+                        layer.set_size(req_w, req_h);
+                        apply_wlr_exclusive_zone(layer, anchor, exclusive);
+                        layer.commit();
+                    }
+                    Some(LayerRoleSurface::PlasmaXdg(win)) => {
+                        if let Some(ref ps) = self.plasma_surface {
+                            let (x, y) = compute_plasma_position(
+                                self.layer,
+                                anchor,
+                                self.margin,
+                                (canvas_w, canvas_h),
+                                self.output_size,
+                            );
+                            ps.set_position(x, y);
+                        }
+                        win.set_min_size(Some((canvas_w, canvas_h)));
+                        win.set_max_size(Some((canvas_w, canvas_h)));
+                        win.commit();
+                    }
+                    None => {}
+                }
+                self.ui.apply_resize(canvas_w, canvas_h);
+                self.last_panel_pos = new_cfg.panel_position;
+                self.last_panel_h = new_cfg.panel_height;
+            }
+        }
     }
 
     fn render_and_present(&mut self) {
@@ -4218,11 +4401,20 @@ pub fn run_layer_app<A: LayerAppHandler + 'static>(
         popup_blur_manager: None,
         last_blur_rect: None,
         output_size: (1280, 720),
+        is_panel: config.namespace == "rx-panel",
+        panel_hidable: config.namespace == "rx-panel" && startup_cfg.panel_hidable,
+        last_panel_pos: startup_cfg.panel_position,
+        last_panel_h: startup_cfg.panel_height,
         ui,
         app,
     };
 
     runner.app.set_waker(waker);
+    if let Some(watch) = runner.ui.config_watch.as_ref() {
+        if register_layer_config_watch_source(&loop_handle, watch).is_err() {
+            runner.ui.config_watch = None;
+        }
+    }
 
     let _ = event_queue.roundtrip(&mut runner);
     let _ = event_queue.roundtrip(&mut runner);
@@ -4377,15 +4569,8 @@ pub fn run_layer_app<A: LayerAppHandler + 'static>(
     register_wayland_source(&loop_handle, conn.clone(), event_queue.clone())?;
 
     let tick_interval = config.tick_interval.max(Duration::from_millis(16));
-    let dispatch_timeout = tick_interval
-        .min(Duration::from_millis(400))
-        .max(Duration::from_millis(16));
     let mut last_tick = Instant::now();
     let mut last_cfg_check = Instant::now();
-    let mut last_panel_pos = startup_cfg.panel_position;
-    let mut last_panel_h = startup_cfg.panel_height;
-    let is_panel = config.namespace == "rx-panel";
-    let mut panel_hidable = is_panel && startup_cfg.panel_hidable;
     let mut panel_pointer_at = None;
     let mut panel_visibility = None;
     while !runner.ui.exit {
@@ -4401,11 +4586,25 @@ pub fn run_layer_app<A: LayerAppHandler + 'static>(
                     .active_popup
                     .as_ref()
                     .is_some_and(|p| p.configured && p.needs_redraw && !p.frame_pending);
+        let needs_config_poll = runner.ui.config_watch.is_none();
+        let hide_timer = if runner.is_panel && runner.panel_hidable {
+            panel_pointer_at.and_then(|time: Instant| {
+                let elapsed = time.elapsed();
+                (elapsed < Duration::from_millis(350))
+                    .then(|| Duration::from_millis(350).saturating_sub(elapsed))
+            })
+        } else {
+            None
+        };
+        let app_timer = match (runner.app.next_timer_timeout(), hide_timer) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let loop_timeout = compute_layer_dispatch_timeout(
             pending_draw,
-            dispatch_timeout,
             tick_interval.saturating_sub(last_tick.elapsed()),
-            runner.app.next_timer_timeout(),
+            app_timer,
+            needs_config_poll,
         );
         if let Err(err) = event_loop.dispatch(Some(loop_timeout), &mut runner) {
             if is_wayland_disconnect(&err) {
@@ -4413,107 +4612,9 @@ pub fn run_layer_app<A: LayerAppHandler + 'static>(
             }
             return Err(err.into());
         }
-        if last_cfg_check.elapsed() >= Duration::from_millis(400) {
+        if needs_config_poll && last_cfg_check.elapsed() >= Duration::from_millis(400) {
             last_cfg_check = Instant::now();
-            if let Some(new_cfg) = runner.ui.check_config_reload() {
-                runner.app.on_config_reload(&new_cfg);
-                if let Some(popup) = &mut runner.active_popup {
-                    popup.canvas.inherit_material(&runner.ui.canvas);
-                    popup.needs_redraw = true;
-                }
-                if is_panel && panel_hidable != new_cfg.panel_hidable {
-                    panel_hidable = new_cfg.panel_hidable;
-                    if let Some(ref surface) = runner.plasma_surface {
-                        let behavior = if panel_hidable {
-                            PanelBehavior::AutoHide
-                        } else {
-                            PanelBehavior::AlwaysVisible
-                        };
-                        surface.set_panel_behavior(behavior as u32);
-                        if let Some(role) = &runner.role_surface {
-                            role.wl_surface().commit();
-                        }
-                    }
-                }
-                if is_panel
-                    && (new_cfg.panel_height != last_panel_h
-                        || new_cfg.panel_position != last_panel_pos)
-                {
-                    let new_h = new_cfg.panel_height.max(48);
-                    let (out_w, out_h) = (runner.output_size.0.max(1), runner.output_size.1.max(1));
-                    let (anchor, req_w, req_h, canvas_w, canvas_h, exclusive) =
-                        match new_cfg.panel_position.as_str() {
-                            "top" => (
-                                Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
-                                0,
-                                new_h,
-                                out_w,
-                                new_h,
-                                new_h as i32,
-                            ),
-                            "left" => {
-                                let w = new_h.max(36);
-                                (
-                                    Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM,
-                                    w,
-                                    0,
-                                    w,
-                                    out_h,
-                                    w as i32,
-                                )
-                            }
-                            "right" => {
-                                let w = new_h.max(36);
-                                (
-                                    Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM,
-                                    w,
-                                    0,
-                                    w,
-                                    out_h,
-                                    w as i32,
-                                )
-                            }
-                            _ => (
-                                Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-                                0,
-                                new_h,
-                                out_w,
-                                new_h,
-                                new_h as i32,
-                            ),
-                        };
-                    runner.anchor = anchor;
-                    runner.exclusive_zone = exclusive;
-                    runner.requested_size = (canvas_w, canvas_h);
-                    match &runner.role_surface {
-                        Some(LayerRoleSurface::WlrLayer(layer)) => {
-                            layer.set_anchor(anchor);
-                            layer.set_size(req_w, req_h);
-                            apply_wlr_exclusive_zone(layer, anchor, exclusive);
-                            layer.commit();
-                        }
-                        Some(LayerRoleSurface::PlasmaXdg(win)) => {
-                            if let Some(ref ps) = runner.plasma_surface {
-                                let (x, y) = compute_plasma_position(
-                                    runner.layer,
-                                    anchor,
-                                    runner.margin,
-                                    (canvas_w, canvas_h),
-                                    runner.output_size,
-                                );
-                                ps.set_position(x, y);
-                            }
-                            win.set_min_size(Some((canvas_w, canvas_h)));
-                            win.set_max_size(Some((canvas_w, canvas_h)));
-                            win.commit();
-                        }
-                        None => {}
-                    }
-                    runner.ui.apply_resize(canvas_w, canvas_h);
-                    last_panel_pos = new_cfg.panel_position;
-                    last_panel_h = new_cfg.panel_height;
-                }
-            }
+            runner.reload_config_if_changed();
         }
         if last_tick.elapsed() >= tick_interval {
             last_tick = Instant::now();
@@ -4540,7 +4641,9 @@ pub fn run_layer_app<A: LayerAppHandler + 'static>(
         if runner.ui.needs_redraw && !runner.ui.first_configure && !runner.ui.exit {
             runner.render_and_present();
         }
-        if let (true, Some(LayerRoleSurface::WlrLayer(layer))) = (is_panel, &runner.role_surface) {
+        if let (true, Some(LayerRoleSurface::WlrLayer(layer))) =
+            (runner.is_panel, &runner.role_surface)
+        {
             let bounds = UiRect::new(
                 0.0,
                 0.0,
@@ -4555,10 +4658,15 @@ pub fn run_layer_app<A: LayerAppHandler + 'static>(
             if hovering || runner.active_popup.is_some() {
                 panel_pointer_at = Some(Instant::now());
             }
-            let hidden = panel_hidable
+            let hidden = runner.panel_hidable
                 && panel_pointer_at
                     .is_none_or(|time: Instant| time.elapsed() >= Duration::from_millis(350));
-            let state = (panel_hidable, hidden, runner.anchor, runner.exclusive_zone);
+            let state = (
+                runner.panel_hidable,
+                hidden,
+                runner.anchor,
+                runner.exclusive_zone,
+            );
             if panel_visibility != Some(state) {
                 panel_visibility = Some(state);
                 let mut margin = runner.margin;
@@ -4573,7 +4681,7 @@ pub fn run_layer_app<A: LayerAppHandler + 'static>(
                     }
                 }
                 layer.set_margin(margin.0, margin.1, margin.2, margin.3);
-                layer.set_exclusive_zone(if panel_hidable {
+                layer.set_exclusive_zone(if runner.panel_hidable {
                     -1
                 } else {
                     runner.exclusive_zone
@@ -4787,51 +4895,65 @@ impl<A: LayerAppHandler> Dispatch2<OrgKdePlasmaWindow, LayerRunner<A>> for Plasm
         let mut info = self.state.lock().expect("plasma window mutex");
         match event {
             PlasmaWinEvent::TitleChanged { title } => {
-                info.title = InlineStr::from_str_truncate(&title);
-                if info.opened && !info.skip_taskbar && !is_internal_shell_app(info.app_id.as_str())
-                {
-                    state.app.on_toplevel_event(ToplevelEvent::Updated {
-                        id: info.id_str.as_str(),
-                        app_id: info.app_id.as_str(),
-                        title: info.title.as_str(),
-                    });
-                    invalidate_toplevel_views(state);
-                }
-            }
-            PlasmaWinEvent::AppIdChanged { app_id } => {
-                info.app_id = InlineStr::from_str_truncate(&app_id);
-                if info.opened && !info.skip_taskbar && !is_internal_shell_app(info.app_id.as_str())
-                {
-                    state.app.on_toplevel_event(ToplevelEvent::Updated {
-                        id: info.id_str.as_str(),
-                        app_id: info.app_id.as_str(),
-                        title: info.title.as_str(),
-                    });
-                    invalidate_toplevel_views(state);
-                }
-            }
-            PlasmaWinEvent::StateChanged { flags } => {
-                info.state_flags = flags;
-                let skip = (flags & PLASMA_WIN_STATE_SKIPTASKBAR) != 0;
-                if skip != info.skip_taskbar {
-                    info.skip_taskbar = skip;
-                    if info.opened && skip {
-                        state.app.on_toplevel_event(ToplevelEvent::Closed {
+                let next = InlineStr::from_str_truncate(&title);
+                if next != info.title {
+                    info.title = next;
+                    if info.opened
+                        && !info.skip_taskbar
+                        && !is_internal_shell_app(info.app_id.as_str())
+                    {
+                        state.app.on_toplevel_event(ToplevelEvent::Updated {
                             id: info.id_str.as_str(),
+                            app_id: info.app_id.as_str(),
+                            title: info.title.as_str(),
                         });
-                        info.opened = false;
                         invalidate_toplevel_views(state);
                     }
                 }
-                if info.opened && !info.skip_taskbar && !is_internal_shell_app(info.app_id.as_str())
-                {
-                    state.app.on_toplevel_event(ToplevelEvent::State {
-                        id: info.id_str.as_str(),
-                        active: (flags & PLASMA_WIN_STATE_ACTIVE) != 0,
-                        minimized: (flags & PLASMA_WIN_STATE_MINIMIZED) != 0,
-                        urgent: (flags & PLASMA_WIN_STATE_DEMANDS_ATTENTION) != 0,
-                    });
-                    invalidate_toplevel_views(state);
+            }
+            PlasmaWinEvent::AppIdChanged { app_id } => {
+                let next = InlineStr::from_str_truncate(&app_id);
+                if next != info.app_id {
+                    info.app_id = next;
+                    if info.opened
+                        && !info.skip_taskbar
+                        && !is_internal_shell_app(info.app_id.as_str())
+                    {
+                        state.app.on_toplevel_event(ToplevelEvent::Updated {
+                            id: info.id_str.as_str(),
+                            app_id: info.app_id.as_str(),
+                            title: info.title.as_str(),
+                        });
+                        invalidate_toplevel_views(state);
+                    }
+                }
+            }
+            PlasmaWinEvent::StateChanged { flags } => {
+                if flags != info.state_flags {
+                    info.state_flags = flags;
+                    let skip = (flags & PLASMA_WIN_STATE_SKIPTASKBAR) != 0;
+                    if skip != info.skip_taskbar {
+                        info.skip_taskbar = skip;
+                        if info.opened && skip {
+                            state.app.on_toplevel_event(ToplevelEvent::Closed {
+                                id: info.id_str.as_str(),
+                            });
+                            info.opened = false;
+                            invalidate_toplevel_views(state);
+                        }
+                    }
+                    if info.opened
+                        && !info.skip_taskbar
+                        && !is_internal_shell_app(info.app_id.as_str())
+                    {
+                        state.app.on_toplevel_event(ToplevelEvent::State {
+                            id: info.id_str.as_str(),
+                            active: (flags & PLASMA_WIN_STATE_ACTIVE) != 0,
+                            minimized: (flags & PLASMA_WIN_STATE_MINIMIZED) != 0,
+                            urgent: (flags & PLASMA_WIN_STATE_DEMANDS_ATTENTION) != 0,
+                        });
+                        invalidate_toplevel_views(state);
+                    }
                 }
             }
             PlasmaWinEvent::InitialState => {
@@ -4975,10 +5097,18 @@ impl<A: LayerAppHandler> Dispatch2<ZwlrForeignToplevelHandleV1, LayerRunner<A>>
         let mut info = self.state.lock().expect("wlr toplevel mutex");
         match event {
             WlrToplevelEvent::Title { title } => {
-                info.title = InlineStr::from_str_truncate(&title);
+                let next = InlineStr::from_str_truncate(&title);
+                if next != info.title {
+                    info.title = next;
+                    info.dirty = true;
+                }
             }
             WlrToplevelEvent::AppId { app_id } => {
-                info.app_id = InlineStr::from_str_truncate(&app_id);
+                let next = InlineStr::from_str_truncate(&app_id);
+                if next != info.app_id {
+                    info.app_id = next;
+                    info.dirty = true;
+                }
             }
             WlrToplevelEvent::State { state: raw_state } => {
                 let mut active = false;
@@ -4994,14 +5124,22 @@ impl<A: LayerAppHandler> Dispatch2<ZwlrForeignToplevelHandleV1, LayerRunner<A>>
                         maximized = true;
                     }
                 }
-                info.active = active;
-                info.minimized = minimized;
-                info.maximized = maximized;
+                if active != info.active || minimized != info.minimized || maximized != info.maximized
+                {
+                    info.active = active;
+                    info.minimized = minimized;
+                    info.maximized = maximized;
+                    info.dirty = true;
+                }
             }
             WlrToplevelEvent::Done => {
                 if is_internal_shell_app(info.app_id.as_str()) {
                     return;
                 }
+                if info.opened && !info.dirty {
+                    return;
+                }
+                info.dirty = false;
                 if !info.opened {
                     info.opened = true;
                     if !state
@@ -6108,35 +6246,38 @@ mod dnd_protocol_tests {
             Some(Duration::ZERO)
         );
 
-        let base = Duration::from_millis(400);
         assert_eq!(
-            compute_layer_dispatch_timeout(false, base, Duration::from_millis(500), None),
+            compute_layer_dispatch_timeout(false, Duration::from_secs(60), None, false),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            compute_layer_dispatch_timeout(false, Duration::from_secs(60), None, true),
             Duration::from_millis(400)
         );
         assert_eq!(
             compute_layer_dispatch_timeout(
                 false,
-                base,
                 Duration::from_millis(500),
-                Some(Duration::from_millis(120))
+                Some(Duration::from_millis(120)),
+                false
             ),
             Duration::from_millis(120)
         );
         assert_eq!(
             compute_layer_dispatch_timeout(
                 false,
-                base,
                 Duration::from_millis(500),
-                Some(Duration::ZERO)
+                Some(Duration::ZERO),
+                false
             ),
             Duration::ZERO
         );
         assert_eq!(
             compute_layer_dispatch_timeout(
                 true,
-                base,
                 Duration::from_millis(500),
-                Some(Duration::from_millis(120))
+                Some(Duration::from_millis(120)),
+                true
             ),
             Duration::ZERO
         );

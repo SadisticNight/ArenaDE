@@ -353,6 +353,10 @@ impl QuickSettings {
     pub fn set_waker(&self, waker: WakeHandle) {
         let _ = self.waker.set(waker);
     }
+
+    pub fn next_refresh_timeout(&self, open: bool) -> Option<Duration> {
+        open.then(|| Duration::from_secs(5).saturating_sub(self.last_refresh.elapsed()))
+    }
     pub fn refresh_audio(&mut self) {
         if self.audio_queued == 0 {
             self.send(Action::AudioRefresh);

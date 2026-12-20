@@ -36,7 +36,10 @@ pub use config::ArenaConfig;
 pub mod lock_appearance;
 pub use fluent_icons::{draw_fluent_icon, load_fluent_icons, FluentIcon};
 pub use i18n::Language;
-pub use icons::{draw_vector_icon, rasterize_svg_subset, IconCache, VectorIcon, MAX_ICON_SLOTS};
+pub use icons::{
+    draw_vector_icon, rasterize_svg_subset, IconCache, IconRef, VectorIcon, ICON_REF_CAPACITY,
+    MAX_ICON_SLOTS,
+};
 pub use input::InputState;
 pub use layout::{
     inset_rect, solve_col, solve_col_arena, solve_row, solve_row_arena, SizeConstraint,

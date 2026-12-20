@@ -1,6 +1,7 @@
 //! Windows 11 Snipping Tool–style main window, annotation editor, OCR, crop, ruler, and settings for `rx-shot`.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -984,13 +985,47 @@ pub fn load_image_any_format(path: &Path) -> Result<Pixmap, String> {
     Ok(pm)
 }
 
+const MAX_UNDO_HISTORY: usize = 32;
+
+enum BgResult {
+    Ocr {
+        gen: u64,
+        res: Result<OcrResult, String>,
+    },
+    Qr {
+        gen: u64,
+        res: Result<Option<String>, String>,
+    },
+    SaveDone {
+        gen: u64,
+        rev: u64,
+        res: Result<PathBuf, String>,
+    },
+    CopyDone {
+        silent: bool,
+        res: Result<bool, String>,
+    },
+    ShareDone(Result<(), String>),
+    PrintDone(Result<(), String>),
+    OpenFilesListed {
+        gen: u64,
+        files: Vec<PathBuf>,
+    },
+    ImageLoaded {
+        path: PathBuf,
+        res: Result<Pixmap, String>,
+    },
+}
+
 pub struct SnippingApp {
     pub settings: ShotSettings,
     pub image: Option<LoadedImage>,
     ops: Vec<AnnotationOp>,
     active_op: Option<AnnotationOp>,
-    undo_stack: Vec<HistoryEntry>,
+    undo_stack: VecDeque<HistoryEntry>,
     redo_stack: Vec<HistoryEntry>,
+    committed_pixmap: Option<Pixmap>,
+    committed_dirty: bool,
     needs_recomposite: bool,
 
     kind: CaptureKind,
@@ -1052,6 +1087,17 @@ pub struct SnippingApp {
     shape_drag_orig: Option<AnnotationOp>,
     save_picker_rx: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     save_picker_waker: Option<core_ui::WakeHandle>,
+    bg_tx: std::sync::mpsc::Sender<BgResult>,
+    bg_rx: std::sync::mpsc::Receiver<BgResult>,
+    image_gen: u64,
+    edit_rev: u64,
+    ocr_in_flight: bool,
+    qr_in_flight: bool,
+    copy_in_flight: bool,
+    copy_pending: bool,
+    copy_pending_silent: bool,
+    open_scan_in_flight: bool,
+    open_scan_gen: u64,
     editing_shots_dir: bool,
     editing_rec_dir: bool,
     dir_input: InlineStr<128>,
@@ -1093,13 +1139,16 @@ impl SnippingApp {
             settings.last_mode
         };
         let delay = DelaySecs::Zero;
+        let (bg_tx, bg_rx) = std::sync::mpsc::channel();
         Self {
             settings,
             image,
             ops: Vec::new(),
             active_op: None,
-            undo_stack: Vec::new(),
+            undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
+            committed_pixmap: None,
+            committed_dirty: false,
             needs_recomposite: false,
             kind,
             mode,
@@ -1154,6 +1203,17 @@ impl SnippingApp {
             shape_drag_orig: None,
             save_picker_rx: None,
             save_picker_waker: None,
+            bg_tx,
+            bg_rx,
+            image_gen: 0,
+            edit_rev: 0,
+            ocr_in_flight: false,
+            qr_in_flight: false,
+            copy_in_flight: false,
+            copy_pending: false,
+            copy_pending_silent: true,
+            open_scan_in_flight: false,
+            open_scan_gen: 0,
             editing_shots_dir: false,
             editing_rec_dir: false,
             dir_input: InlineStr::new(),
@@ -1435,7 +1495,7 @@ impl SnippingApp {
                 .spawn();
             match spawn {
                 Ok(_) => self.set_status("Abierta nueva ventana de captura"),
-                Err(e) => self.set_status(&format!("No se pudo abrir la captura: {e}")),
+                Err(e) => self.set_status_fmt(format_args!("No se pudo abrir la captura: {e}")),
             }
             false
         } else {
@@ -1457,16 +1517,55 @@ impl SnippingApp {
         self.status_msg = InlineStr::from_str_truncate(msg);
     }
 
+    fn set_status_fmt(&mut self, args: std::fmt::Arguments<'_>) {
+        self.status_msg.clear();
+        let _ = std::fmt::write(&mut self.status_msg, args);
+    }
+
+    fn push_undo(&mut self, entry: HistoryEntry) {
+        if self.undo_stack.len() >= MAX_UNDO_HISTORY {
+            self.undo_stack.pop_front();
+        }
+        self.undo_stack.push_back(entry);
+    }
+
     fn recomposite(&mut self) {
         let Some(ref mut img) = self.image else {
+            self.committed_pixmap = None;
+            self.committed_dirty = false;
             self.needs_recomposite = false;
             return;
         };
-        img.composited
-            .data_mut()
-            .copy_from_slice(img.base_pixmap.data());
-        for op in &self.ops {
-            draw_op(&mut img.composited, op);
+        let bw = img.base_pixmap.width();
+        let bh = img.base_pixmap.height();
+        let need_rebuild = self.committed_dirty
+            || self
+                .committed_pixmap
+                .as_ref()
+                .is_none_or(|p| p.width() != bw || p.height() != bh);
+        if need_rebuild {
+            let base_data = img.base_pixmap.data();
+            let committed = match self.committed_pixmap.as_mut() {
+                Some(p) if p.width() == bw && p.height() == bh => {
+                    p.data_mut().copy_from_slice(base_data);
+                    p
+                }
+                _ => {
+                    self.committed_pixmap = Some(img.base_pixmap.clone());
+                    self.committed_pixmap.as_mut().expect("just assigned")
+                }
+            };
+            for op in &self.ops {
+                draw_op(committed, op);
+            }
+            self.committed_dirty = false;
+        }
+        if let Some(ref committed) = self.committed_pixmap {
+            img.composited.data_mut().copy_from_slice(committed.data());
+        } else {
+            img.composited
+                .data_mut()
+                .copy_from_slice(img.base_pixmap.data());
         }
         if let Some(ref op) = self.active_op {
             draw_op(&mut img.composited, op);
@@ -1479,9 +1578,11 @@ impl SnippingApp {
             self.ocr_result = None;
             self.ocr_mode = false;
         }
-        self.undo_stack.push(HistoryEntry::AddOp(op.clone()));
+        self.push_undo(HistoryEntry::AddOp(op.clone()));
         self.redo_stack.clear();
         self.ops.push(op);
+        self.edit_rev = self.edit_rev.wrapping_add(1);
+        self.committed_dirty = true;
         self.needs_recomposite = true;
         if let Some(ref mut img) = self.image {
             img.dirty = true;
@@ -1493,22 +1594,10 @@ impl SnippingApp {
         if !self.settings.auto_copy_edits || self.image.is_none() {
             return;
         }
-        if self.needs_recomposite {
-            self.recomposite();
-        }
-        if let Some(ref img) = self.image {
-            let tmp = std::env::temp_dir().join(format!("rx_shot_clip_{}.png", std::process::id()));
-            if img.composited.save_png(&tmp).is_ok() {
-                copy_png_to_clipboard(&tmp);
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
+        self.start_copy_async(true);
     }
 
-    fn save_current_to_disk(&mut self) -> Result<PathBuf, String> {
-        if self.needs_recomposite {
-            self.recomposite();
-        }
+    fn resolve_save_target(&mut self) -> Result<PathBuf, String> {
         let Some(ref mut img) = self.image else {
             return Err("No hay captura cargada".to_string());
         };
@@ -1526,14 +1615,62 @@ impl SnippingApp {
         if img.path.as_os_str().is_empty() || temporary_capture || !is_png {
             img.path = next_shot_path_in(&self.settings.screenshots_dir);
         }
-        if let Some(parent) = img.path.parent() {
+        Ok(img.path.clone())
+    }
+
+    fn save_current_to_disk(&mut self) -> Result<PathBuf, String> {
+        if self.needs_recomposite {
+            self.recomposite();
+        }
+        let target = self.resolve_save_target()?;
+        let Some(ref mut img) = self.image else {
+            return Err("No hay captura cargada".to_string());
+        };
+        if let Some(parent) = target.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
         img.composited
-            .save_png(&img.path)
+            .save_png(&target)
             .map_err(|e| format!("Error al guardar: {e}"))?;
         img.dirty = false;
-        Ok(img.path.clone())
+        Ok(target)
+    }
+
+    fn save_current_async(&mut self) {
+        if self.needs_recomposite {
+            self.recomposite();
+        }
+        let target = match self.resolve_save_target() {
+            Ok(p) => p,
+            Err(e) => {
+                self.set_status_fmt(format_args!("{e}"));
+                return;
+            }
+        };
+        let Some(ref img) = self.image else {
+            return;
+        };
+        let snapshot = img.composited.clone();
+        let gen = self.image_gen;
+        let rev = self.edit_rev;
+        let tx = self.bg_tx.clone();
+        let waker = self.save_picker_waker.clone();
+        self.set_status("Guardando PNG...");
+        std::thread::spawn(move || {
+            let res = (|| -> Result<PathBuf, String> {
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                snapshot
+                    .save_png(&target)
+                    .map_err(|e| format!("Error al guardar: {e}"))?;
+                Ok(target)
+            })();
+            let _ = tx.send(BgResult::SaveDone { gen, rev, res });
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
     }
 
     fn encode_composited_bytes(pm: &Pixmap, fmt: SaveFormat) -> Result<Vec<u8>, String> {
@@ -1636,81 +1773,98 @@ impl SnippingApp {
         });
     }
 
-    fn export_for_sharing(&mut self) -> Result<PathBuf, String> {
+    fn share_current(&mut self) {
         if self.needs_recomposite {
             self.recomposite();
         }
-        let image = self
-            .image
-            .as_ref()
-            .ok_or("No hay una captura para compartir")?;
-        let cache = std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-            .unwrap_or_else(std::env::temp_dir)
-            .join("arenade/recortes-compartidos");
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&cache)
-            .map_err(|e| e.to_string())?;
-        let path = next_shot_path_in(&cache);
-        image
-            .composited
-            .save_png(&path)
-            .map_err(|e| e.to_string())?;
-        Ok(path)
-    }
-
-    fn share_current(&mut self) {
-        match self
-            .export_for_sharing()
-            .and_then(|path| crate::portal::open_with(&path))
-        {
-            Ok(()) => self.set_status("Captura preparada para la aplicación elegida"),
-            Err(e) => self.set_status(&e),
-        }
+        let Some(ref img) = self.image else {
+            self.set_status("No hay una captura para compartir");
+            return;
+        };
+        let snapshot = img.composited.clone();
+        let tx = self.bg_tx.clone();
+        let waker = self.save_picker_waker.clone();
+        self.set_status("Preparando para compartir...");
+        std::thread::spawn(move || {
+            let res = (|| -> Result<(), String> {
+                let cache = std::env::var_os("XDG_CACHE_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join("arenade/recortes-compartidos");
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&cache)
+                    .map_err(|e| e.to_string())?;
+                let path = next_shot_path_in(&cache);
+                snapshot.save_png(&path).map_err(|e| e.to_string())?;
+                crate::portal::open_with(&path)
+            })();
+            let _ = tx.send(BgResult::ShareDone(res));
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
     }
 
     fn search_visual_bing(&mut self) {
         if self.image.is_none() {
             return;
         }
-        self.copy_current();
+        self.start_copy_async(true);
         match Command::new("xdg-open")
             .arg("https://www.bing.com/visualsearch")
             .spawn()
         {
             Ok(_) => self.set_status("Bing abierto: pegá la imagen o elegí el archivo para buscar"),
-            Err(e) => self.set_status(&format!("No se pudo abrir Bing: {e}")),
+            Err(e) => self.set_status_fmt(format_args!("No se pudo abrir Bing: {e}")),
         }
     }
 
-    fn copy_current(&mut self) {
+    fn start_copy_async(&mut self, silent: bool) {
+        if self.image.is_none() {
+            return;
+        }
+        if self.copy_in_flight {
+            self.copy_pending = true;
+            self.copy_pending_silent &= silent;
+            return;
+        }
         if self.needs_recomposite {
             self.recomposite();
         }
         let Some(ref img) = self.image else {
             return;
         };
-        let tmp = std::env::temp_dir().join(format!("rx_shot_clip_{}.png", std::process::id()));
-        match img.composited.save_png(&tmp) {
-            Ok(()) => {
-                let copied = copy_png_to_clipboard(&tmp);
-                let _ = std::fs::remove_file(&tmp);
-                self.set_status(if copied {
-                    "Copiado al portapapeles"
-                } else {
-                    "No se pudo copiar la imagen al portapapeles"
-                });
+        self.copy_in_flight = true;
+        let snapshot = img.composited.clone();
+        let tx = self.bg_tx.clone();
+        let waker = self.save_picker_waker.clone();
+        std::thread::spawn(move || {
+            let tmp = std::env::temp_dir().join(format!("rx_shot_clip_{}.png", std::process::id()));
+            let res = match snapshot.save_png(&tmp) {
+                Ok(()) => {
+                    let copied = copy_png_to_clipboard(&tmp);
+                    let _ = std::fs::remove_file(&tmp);
+                    Ok(copied)
+                }
+                Err(e) => Err(format!("Error al copiar: {e}")),
+            };
+            let _ = tx.send(BgResult::CopyDone { silent, res });
+            if let Some(waker) = waker {
+                waker.wake();
             }
-            Err(e) => self.set_status(&format!("Error al copiar: {e}")),
-        }
+        });
+    }
+
+    fn copy_current(&mut self) {
+        self.start_copy_async(false);
     }
 
     fn undo(&mut self) {
-        let Some(entry) = self.undo_stack.pop() else {
+        let Some(entry) = self.undo_stack.pop_back() else {
             return;
         };
         match entry {
@@ -1750,6 +1904,7 @@ impl SnippingApp {
                     let cur_base = std::mem::replace(&mut img.base_pixmap, prev_base);
                     let cur_ops = std::mem::replace(&mut self.ops, prev_ops);
                     img.composited = img.base_pixmap.clone();
+                    self.committed_pixmap = None;
                     self.redo_stack.push(HistoryEntry::Crop {
                         prev_base: cur_base,
                         prev_ops: cur_ops,
@@ -1757,6 +1912,8 @@ impl SnippingApp {
                 }
             }
         }
+        self.edit_rev = self.edit_rev.wrapping_add(1);
+        self.committed_dirty = true;
         self.needs_recomposite = true;
         if let Some(img) = self.image.as_mut() {
             img.dirty = true;
@@ -1772,31 +1929,28 @@ impl SnippingApp {
         match entry {
             HistoryEntry::AddOp(op) => {
                 self.ops.push(op.clone());
-                self.undo_stack.push(HistoryEntry::AddOp(op));
+                self.push_undo(HistoryEntry::AddOp(op));
             }
             HistoryEntry::EraseOp { index, op } => {
                 if index < self.ops.len() {
                     let removed = self.ops.remove(index);
-                    self.undo_stack
-                        .push(HistoryEntry::EraseOp { index, op: removed });
+                    self.push_undo(HistoryEntry::EraseOp { index, op: removed });
                 } else {
-                    self.undo_stack.push(HistoryEntry::EraseOp { index, op });
+                    self.push_undo(HistoryEntry::EraseOp { index, op });
                 }
             }
             HistoryEntry::ReplaceOp { index, prev } => {
                 if index < self.ops.len() {
                     let cur = std::mem::replace(&mut self.ops[index], prev);
-                    self.undo_stack
-                        .push(HistoryEntry::ReplaceOp { index, prev: cur });
+                    self.push_undo(HistoryEntry::ReplaceOp { index, prev: cur });
                 } else {
-                    self.undo_stack
-                        .push(HistoryEntry::ReplaceOp { index, prev });
+                    self.push_undo(HistoryEntry::ReplaceOp { index, prev });
                 }
             }
             HistoryEntry::ClearAll(next_ops) => {
                 let prev = std::mem::take(&mut self.ops);
                 self.ops = next_ops;
-                self.undo_stack.push(HistoryEntry::ClearAll(prev));
+                self.push_undo(HistoryEntry::ClearAll(prev));
             }
             HistoryEntry::Crop {
                 prev_base,
@@ -1806,13 +1960,16 @@ impl SnippingApp {
                     let cur_base = std::mem::replace(&mut img.base_pixmap, prev_base);
                     let cur_ops = std::mem::replace(&mut self.ops, prev_ops);
                     img.composited = img.base_pixmap.clone();
-                    self.undo_stack.push(HistoryEntry::Crop {
+                    self.committed_pixmap = None;
+                    self.push_undo(HistoryEntry::Crop {
                         prev_base: cur_base,
                         prev_ops: cur_ops,
                     });
                 }
             }
         }
+        self.edit_rev = self.edit_rev.wrapping_add(1);
+        self.committed_dirty = true;
         self.needs_recomposite = true;
         if let Some(img) = self.image.as_mut() {
             img.dirty = true;
@@ -1826,8 +1983,10 @@ impl SnippingApp {
             return;
         }
         let prev = std::mem::take(&mut self.ops);
-        self.undo_stack.push(HistoryEntry::ClearAll(prev));
+        self.push_undo(HistoryEntry::ClearAll(prev));
         self.redo_stack.clear();
+        self.edit_rev = self.edit_rev.wrapping_add(1);
+        self.committed_dirty = true;
         self.needs_recomposite = true;
         if let Some(img) = self.image.as_mut() {
             img.dirty = true;
@@ -1875,7 +2034,11 @@ impl SnippingApp {
             img.composited = img.base_pixmap.clone();
             img.dirty = true;
             let prev_ops = std::mem::take(&mut self.ops);
-            self.undo_stack.push(HistoryEntry::Crop {
+            self.committed_pixmap = None;
+            self.committed_dirty = false;
+            self.image_gen = self.image_gen.wrapping_add(1);
+            self.edit_rev = self.edit_rev.wrapping_add(1);
+            self.push_undo(HistoryEntry::Crop {
                 prev_base,
                 prev_ops,
             });
@@ -1897,23 +2060,26 @@ impl SnippingApp {
             self.zoom_fit = true;
             self.pan_x = 0.0;
             self.pan_y = 0.0;
+            if self.ocr_in_flight {
+                return;
+            }
             if self.needs_recomposite {
                 self.recomposite();
             }
-            if let Some(ref img) = self.image {
-                match ocr::run_ocr(&img.composited) {
-                    Ok(res) => {
-                        self.ocr_error.clear();
-                        let cnt = res.words.len();
-                        self.ocr_result = Some(res);
-                        self.set_status(&format!("{cnt} palabras detectadas"));
+            if let Some(snapshot) = self.image.as_ref().map(|img| img.composited.clone()) {
+                self.ocr_in_flight = true;
+                self.ocr_error.clear();
+                self.set_status("Reconociendo texto...");
+                let gen = self.image_gen;
+                let tx = self.bg_tx.clone();
+                let waker = self.save_picker_waker.clone();
+                std::thread::spawn(move || {
+                    let res = ocr::run_ocr(&snapshot);
+                    let _ = tx.send(BgResult::Ocr { gen, res });
+                    if let Some(waker) = waker {
+                        waker.wake();
                     }
-                    Err(e) => {
-                        self.ocr_result = None;
-                        self.ocr_error = InlineStr::from_str_truncate(&e);
-                        self.set_status(&e);
-                    }
-                }
+                });
             }
         }
     }
@@ -1939,16 +2105,18 @@ impl SnippingApp {
         }
         let count = to_add.len();
         if count > 0 {
-            self.undo_stack
-                .push(HistoryEntry::ClearAll(self.ops.clone()));
+            let prev = self.ops.clone();
+            self.push_undo(HistoryEntry::ClearAll(prev));
             self.redo_stack.clear();
             self.ops.extend(to_add);
+            self.edit_rev = self.edit_rev.wrapping_add(1);
+            self.committed_dirty = true;
             self.needs_recomposite = true;
             if let Some(img) = self.image.as_mut() {
                 img.dirty = true;
             }
             self.auto_copy_if_enabled();
-            self.set_status(&format!("{count} elementos tapados"));
+            self.set_status_fmt(format_args!("{count} elementos tapados"));
         } else {
             self.set_status("No se encontraron correos ni teléfonos");
         }
@@ -1963,10 +2131,12 @@ impl SnippingApp {
             return;
         }
         let prev = self.ops.clone();
-        self.undo_stack.push(HistoryEntry::ClearAll(prev));
+        self.push_undo(HistoryEntry::ClearAll(prev));
         self.redo_stack.clear();
         self.ops
             .retain(|op| !matches!(op, AnnotationOp::Redact { .. }));
+        self.edit_rev = self.edit_rev.wrapping_add(1);
+        self.committed_dirty = true;
         self.needs_recomposite = true;
         if let Some(img) = self.image.as_mut() {
             img.dirty = true;
@@ -1977,6 +2147,14 @@ impl SnippingApp {
 
     fn open_file_dialog(&mut self) {
         self.open_files.clear();
+        self.open_modal = true;
+        self.top_popover = TopPopover::None;
+        self.open_scan_gen = self.open_scan_gen.wrapping_add(1);
+        if self.open_scan_in_flight {
+            return;
+        }
+        self.open_scan_in_flight = true;
+        let gen = self.open_scan_gen;
         let mut dirs = vec![self.settings.screenshots_dir.clone()];
         if let Some(home) = std::env::var_os("HOME") {
             let pics = PathBuf::from(home).join("Pictures");
@@ -1984,78 +2162,124 @@ impl SnippingApp {
                 dirs.push(pics);
             }
         }
-        for d in dirs {
-            if let Ok(entries) = std::fs::read_dir(&d) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_file() {
-                        let is_img = p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                            matches!(
-                                e.to_ascii_lowercase().as_str(),
-                                "png" | "jpg" | "jpeg" | "webp" | "bmp"
-                            )
-                        });
-                        if is_img {
-                            self.open_files.push(p);
+        let tx = self.bg_tx.clone();
+        let waker = self.save_picker_waker.clone();
+        std::thread::spawn(move || {
+            let mut files = Vec::new();
+            for d in dirs {
+                if let Ok(entries) = std::fs::read_dir(&d) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_file() {
+                            let is_img = p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                                matches!(
+                                    e.to_ascii_lowercase().as_str(),
+                                    "png" | "jpg" | "jpeg" | "webp" | "bmp"
+                                )
+                            });
+                            if is_img {
+                                files.push(p);
+                            }
                         }
                     }
                 }
             }
-        }
-        self.open_files.sort();
-        self.open_files.reverse();
-        self.open_files.truncate(30);
-        self.open_modal = true;
-        self.top_popover = TopPopover::None;
+            files.sort();
+            files.reverse();
+            files.truncate(30);
+            let _ = tx.send(BgResult::OpenFilesListed { gen, files });
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+    }
+
+    fn apply_loaded_pixmap(&mut self, path: PathBuf, pm: Pixmap) {
+        let comp = pm.clone();
+        self.image = Some(LoadedImage {
+            path,
+            base_pixmap: pm,
+            composited: comp,
+            dirty: false,
+        });
+        self.ops.clear();
+        self.active_op = None;
+        self.drawing = false;
+        self.erasing = false;
+        self.committed_pixmap = None;
+        self.committed_dirty = false;
+        self.needs_recomposite = false;
+        self.image_gen = self.image_gen.wrapping_add(1);
+        self.edit_rev = self.edit_rev.wrapping_add(1);
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.ocr_mode = false;
+        self.ocr_result = None;
+        self.crop_mode = false;
+        self.zoom_fit = true;
+        self.pan_x = 0.0;
+        self.pan_y = 0.0;
+        self.open_modal = false;
+        self.set_status("Archivo abierto");
     }
 
     fn load_file_into_editor(&mut self, path: &Path) {
-        match load_image_any_format(path) {
-            Ok(pm) => {
-                let comp = pm.clone();
-                self.image = Some(LoadedImage {
-                    path: path.to_path_buf(),
-                    base_pixmap: pm,
-                    composited: comp,
-                    dirty: false,
-                });
-                self.ops.clear();
-                self.active_op = None;
-                self.drawing = false;
-                self.erasing = false;
-                self.needs_recomposite = false;
-                self.undo_stack.clear();
-                self.redo_stack.clear();
-                self.ocr_mode = false;
-                self.ocr_result = None;
-                self.crop_mode = false;
-                self.zoom_fit = true;
-                self.pan_x = 0.0;
-                self.pan_y = 0.0;
-                self.open_modal = false;
-                self.set_status("Archivo abierto");
+        let path = path.to_path_buf();
+        let tx = self.bg_tx.clone();
+        let waker = self.save_picker_waker.clone();
+        self.set_status("Abriendo imagen...");
+        std::thread::spawn(move || {
+            let res = load_image_any_format(&path);
+            let _ = tx.send(BgResult::ImageLoaded { path, res });
+            if let Some(waker) = waker {
+                waker.wake();
             }
-            Err(e) => self.set_status(&e),
-        }
+        });
     }
 
     fn print_current(&mut self) {
-        match self.save_current_to_disk() {
-            Ok(path) => {
-                let res = Command::new("lp")
-                    .arg(&path)
+        if self.needs_recomposite {
+            self.recomposite();
+        }
+        let target = match self.resolve_save_target() {
+            Ok(p) => p,
+            Err(e) => {
+                self.set_status_fmt(format_args!("{e}"));
+                return;
+            }
+        };
+        let Some(ref img) = self.image else {
+            return;
+        };
+        let snapshot = img.composited.clone();
+        let tx = self.bg_tx.clone();
+        let waker = self.save_picker_waker.clone();
+        self.set_status("Enviando a la impresora...");
+        std::thread::spawn(move || {
+            let res = (|| -> Result<(), String> {
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                snapshot
+                    .save_png(&target)
+                    .map_err(|e| format!("Error al guardar: {e}"))?;
+                let out = Command::new("lp")
+                    .arg(&target)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::piped())
                     .output();
-                match res {
-                    Ok(o) if o.status.success() => self.set_status("Enviado a imprimir"),
-                    Ok(_) => self.set_status("No hay impresora predeterminada (lp)"),
-                    Err(_) => self.set_status("Comando lp no disponible"),
+                match out {
+                    Ok(o) if o.status.success() => Ok(()),
+                    Ok(_) => Err("No hay impresora predeterminada (lp)".to_string()),
+                    Err(_) => Err("Comando lp no disponible".to_string()),
                 }
+            })();
+            let _ = tx.send(BgResult::PrintDone(res));
+            if let Some(waker) = waker {
+                waker.wake();
             }
-            Err(e) => self.set_status(&e),
-        }
+        });
     }
 
     fn open_folder_in_fm(dir: &Path) {
@@ -2217,29 +2441,119 @@ impl XdgAppHandler for SnippingApp {
     }
 
     fn poll_background(&mut self) -> bool {
-        let Some(rx) = self.save_picker_rx.as_ref() else {
-            return false;
-        };
-        let result = match rx.try_recv() {
-            Ok(result) => result,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Err("El selector se cerró sin responder".into())
-            }
-        };
-        self.save_picker_rx = None;
-        match result {
-            Ok(Some(path)) => {
-                if let Some(image) = self.image.as_mut() {
-                    image.path = path;
-                    image.dirty = false;
+        let mut changed = false;
+        if let Some(rx) = self.save_picker_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.save_picker_rx = None;
+                    match result {
+                        Ok(Some(path)) => {
+                            if let Some(image) = self.image.as_mut() {
+                                image.path = path;
+                                image.dirty = false;
+                            }
+                            self.set_status("Captura guardada");
+                        }
+                        Ok(None) => self.set_status("Guardado cancelado"),
+                        Err(error) => self.set_status(&error),
+                    }
+                    changed = true;
                 }
-                self.set_status("Captura guardada");
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.save_picker_rx = None;
+                    self.set_status("El selector se cerró sin responder");
+                    changed = true;
+                }
             }
-            Ok(None) => self.set_status("Guardado cancelado"),
-            Err(error) => self.set_status(&error),
         }
-        true
+        while let Ok(msg) = self.bg_rx.try_recv() {
+            changed = true;
+            match msg {
+                BgResult::Ocr { gen, res } => {
+                    self.ocr_in_flight = false;
+                    if gen != self.image_gen || !self.ocr_mode {
+                        continue;
+                    }
+                    match res {
+                        Ok(ocr_res) => {
+                            self.ocr_error.clear();
+                            let cnt = ocr_res.words.len();
+                            self.ocr_result = Some(ocr_res);
+                            self.set_status_fmt(format_args!("{cnt} palabras detectadas"));
+                        }
+                        Err(e) => {
+                            self.ocr_result = None;
+                            self.ocr_error = InlineStr::from_str_truncate(&e);
+                            self.set_status_fmt(format_args!("{e}"));
+                        }
+                    }
+                }
+                BgResult::Qr { gen, res } => {
+                    self.qr_in_flight = false;
+                    if gen != self.image_gen {
+                        continue;
+                    }
+                    match res {
+                        Ok(Some(payload)) => {
+                            self.set_status_fmt(format_args!("QR copiado: {payload}"));
+                        }
+                        Ok(None) => self.set_status("No se detectó ningún código QR"),
+                        Err(e) => self.set_status_fmt(format_args!("{e}")),
+                    }
+                }
+                BgResult::SaveDone { gen, rev, res } => match res {
+                    Ok(path) => {
+                        if gen == self.image_gen {
+                            if let Some(img) = self.image.as_mut() {
+                                img.path = path;
+                                if rev == self.edit_rev {
+                                    img.dirty = false;
+                                }
+                            }
+                        }
+                        self.set_status("Guardado en PNG");
+                    }
+                    Err(e) => self.set_status_fmt(format_args!("{e}")),
+                },
+                BgResult::CopyDone { silent, res } => {
+                    self.copy_in_flight = false;
+                    if self.copy_pending {
+                        let next_silent = self.copy_pending_silent;
+                        self.copy_pending = false;
+                        self.copy_pending_silent = true;
+                        self.start_copy_async(next_silent);
+                    } else if !silent {
+                        match res {
+                            Ok(true) => self.set_status("Copiado al portapapeles"),
+                            Ok(false) => {
+                                self.set_status("No se pudo copiar la imagen al portapapeles")
+                            }
+                            Err(e) => self.set_status_fmt(format_args!("{e}")),
+                        }
+                    }
+                }
+                BgResult::ShareDone(res) => match res {
+                    Ok(()) => self.set_status("Captura preparada para la aplicación elegida"),
+                    Err(e) => self.set_status_fmt(format_args!("{e}")),
+                },
+                BgResult::PrintDone(res) => match res {
+                    Ok(()) => self.set_status("Enviado a imprimir"),
+                    Err(e) => self.set_status_fmt(format_args!("{e}")),
+                },
+                BgResult::OpenFilesListed { gen, files } => {
+                    self.open_scan_in_flight = false;
+                    if gen == self.open_scan_gen && self.open_modal {
+                        self.open_files = files;
+                    }
+                }
+                BgResult::ImageLoaded { path, res } => match res {
+                    Ok(pm) => self.apply_loaded_pixmap(path, pm),
+                    Err(e) => self.set_status_fmt(format_args!("{e}")),
+                },
+            }
+        }
+        changed
     }
 
     fn frame(
@@ -2328,10 +2642,7 @@ impl XdgAppHandler for SnippingApp {
             }
             "Control+Z" => self.undo(),
             "Control+Y" | "Control+Shift+Z" => self.redo(),
-            "Control+S" => match self.save_current_to_disk() {
-                Ok(_) => self.set_status("Guardado en PNG"),
-                Err(e) => self.set_status(&e),
-            },
+            "Control+S" => self.save_current_async(),
             "Control+Shift+S" if self.image.is_some() => self.save_as_with_file_manager(),
             "Control+C" => self.copy_current(),
             "Control+R" if self.image.is_some() => {
@@ -2374,11 +2685,13 @@ impl XdgAppHandler for SnippingApp {
             if let Some(idx) = self.selected_op.take() {
                 if idx < self.ops.len() {
                     let removed = self.ops.remove(idx);
-                    self.undo_stack.push(HistoryEntry::EraseOp {
+                    self.push_undo(HistoryEntry::EraseOp {
                         index: idx,
                         op: removed,
                     });
                     self.redo_stack.clear();
+                    self.edit_rev = self.edit_rev.wrapping_add(1);
+                    self.committed_dirty = true;
                     self.needs_recomposite = true;
                     if let Some(img) = self.image.as_mut() {
                         img.dirty = true;
@@ -2993,10 +3306,7 @@ impl SnippingApp {
 
         if has_image {
             if save_r.contains(px, py) && input.pointer_just_released {
-                match self.save_current_to_disk() {
-                    Ok(_) => self.set_status("Guardado en PNG"),
-                    Err(e) => self.set_status(&e),
-                }
+                self.save_current_async();
             } else if copy_r.contains(px, py) && input.pointer_just_released {
                 self.copy_current();
             } else if share_r.contains(px, py) && input.pointer_just_released {
@@ -3809,7 +4119,7 @@ impl SnippingApp {
                 self.set_status("Selección copiada al portapapeles");
             } else if let Some(txt) = clicked_word {
                 ocr::copy_text_to_clipboard(&txt);
-                self.set_status(&format!("Texto copiado: {txt}"));
+                self.set_status_fmt(format_args!("Texto copiado: {txt}"));
             }
             return;
         }
@@ -3888,11 +4198,13 @@ impl SnippingApp {
                                 img.dirty = true;
                             }
                             let removed = self.ops.remove(idx);
-                            self.undo_stack.push(HistoryEntry::EraseOp {
+                            self.push_undo(HistoryEntry::EraseOp {
                                 index: idx,
                                 op: removed,
                             });
                             self.redo_stack.clear();
+                            self.edit_rev = self.edit_rev.wrapping_add(1);
+                            self.committed_dirty = true;
                             self.needs_recomposite = true;
                             self.auto_copy_if_enabled();
                         }
@@ -4012,17 +4324,19 @@ impl SnippingApp {
                         ShapeDrag::Handle1 => set_op_handle(target, true, ix, iy),
                         ShapeDrag::None => {}
                     }
+                    self.committed_dirty = true;
                     self.needs_recomposite = true;
                 }
             }
         } else if self.shape_drag != ShapeDrag::None && !input.pointer_pressed {
             if let (Some(sel_idx), Some(prev)) = (self.selected_op, self.shape_drag_orig.take()) {
                 if sel_idx < self.ops.len() {
-                    self.undo_stack.push(HistoryEntry::ReplaceOp {
+                    self.push_undo(HistoryEntry::ReplaceOp {
                         index: sel_idx,
                         prev,
                     });
                     self.redo_stack.clear();
+                    self.edit_rev = self.edit_rev.wrapping_add(1);
                     if let Some(img) = self.image.as_mut() {
                         img.dirty = true;
                     }
@@ -4041,11 +4355,13 @@ impl SnippingApp {
                     img.dirty = true;
                 }
                 let removed = self.ops.remove(idx);
-                self.undo_stack.push(HistoryEntry::EraseOp {
+                self.push_undo(HistoryEntry::EraseOp {
                     index: idx,
                     op: removed,
                 });
                 self.redo_stack.clear();
+                self.edit_rev = self.edit_rev.wrapping_add(1);
+                self.committed_dirty = true;
                 self.needs_recomposite = true;
             }
         } else if self.erasing && !input.pointer_pressed {
@@ -4428,20 +4744,30 @@ impl SnippingApp {
                 label: "QR",
                 variant: ButtonVariant::Normal,
                 focused: false,
-                disabled: self.image.is_none(),
+                disabled: self.image.is_none() || self.qr_in_flight,
             })
             .show(canvas, text, input, theme)
             .clicked
             {
-                if let Some(ref img) = self.image {
-                    match ocr::scan_qr(&img.composited) {
-                        Ok(Some(payload)) => {
-                            ocr::copy_text_to_clipboard(&payload);
-                            self.set_status(&format!("QR copiado: {payload}"));
+                if self.needs_recomposite {
+                    self.recomposite();
+                }
+                if let Some(snapshot) = self.image.as_ref().map(|img| img.composited.clone()) {
+                    self.qr_in_flight = true;
+                    self.set_status("Buscando código QR...");
+                    let gen = self.image_gen;
+                    let tx = self.bg_tx.clone();
+                    let waker = self.save_picker_waker.clone();
+                    std::thread::spawn(move || {
+                        let res = ocr::scan_qr(&snapshot);
+                        if let Ok(Some(ref payload)) = res {
+                            ocr::copy_text_to_clipboard(payload);
                         }
-                        Ok(None) => self.set_status("No se detectó ningún código QR"),
-                        Err(e) => self.set_status(&e),
-                    }
+                        let _ = tx.send(BgResult::Qr { gen, res });
+                        if let Some(waker) = waker {
+                            waker.wake();
+                        }
+                    });
                 }
             }
             if (ButtonWidget {
@@ -5243,7 +5569,7 @@ impl SnippingApp {
                             changed = true;
                             self.editing_shots_dir = false;
                         }
-                        Err(e) => self.set_status(&format!("No se pudo usar esa carpeta: {e}")),
+                        Err(e) => self.set_status_fmt(format_args!("No se pudo usar esa carpeta: {e}")),
                     }
                 }
             }
@@ -5458,7 +5784,7 @@ impl SnippingApp {
                             changed = true;
                             self.editing_rec_dir = false;
                         }
-                        Err(e) => self.set_status(&format!("No se pudo usar esa carpeta: {e}")),
+                        Err(e) => self.set_status_fmt(format_args!("No se pudo usar esa carpeta: {e}")),
                     }
                 }
             }
@@ -5601,6 +5927,12 @@ pub fn run_snipping_window(
 
         fn poll_background(&mut self) -> bool {
             self.inner.poll_background()
+        }
+
+        fn on_config_reload(&mut self, cfg: &ArenaConfig) {
+            self.inner
+                .icon_cache
+                .set_theme(cfg.effective_panel_icon_theme());
         }
 
         fn on_window_state(&mut self, maximized: bool, client_decorations: bool) {
@@ -5931,5 +6263,38 @@ mod tests {
         let exit_out = Rc::new(RefCell::new(WindowAction::Exit));
         let mut app = SnippingApp::new(ShotSettings::default(), None, exit_out);
         assert!(arena.scope(|bump| app.frame(&mut canvas, &mut text, &input, &theme, bump)));
+    }
+
+    #[test]
+    fn undo_history_is_bounded_and_committed_cache_reused_while_drawing() {
+        let mut app = loaded_test_app(64, 64);
+        for i in 0..(MAX_UNDO_HISTORY + 10) {
+            app.commit_op(AnnotationOp::Line {
+                x0: i as f32,
+                y0: 0.0,
+                x1: i as f32 + 5.0,
+                y1: 5.0,
+                color: ColorRgba::rgb(255, 0, 0),
+                width: 2.0,
+            });
+        }
+        assert_eq!(app.undo_stack.len(), MAX_UNDO_HISTORY);
+
+        app.recomposite();
+        assert!(!app.committed_dirty);
+        assert!(app.committed_pixmap.is_some());
+
+        app.active_op = Some(AnnotationOp::Line {
+            x0: 1.0,
+            y0: 1.0,
+            x1: 20.0,
+            y1: 20.0,
+            color: ColorRgba::rgb(0, 255, 0),
+            width: 3.0,
+        });
+        app.needs_recomposite = true;
+        app.recomposite();
+        assert!(!app.committed_dirty);
+        assert!(!app.needs_recomposite);
     }
 }

@@ -311,12 +311,109 @@ pub fn icon_name_for_entry(name: &str, is_dir: bool) -> &'static str {
     }
 }
 
+/// Maximum byte length of an icon name or absolute path stored in [`IconRef`].
+pub const ICON_REF_CAPACITY: usize = 256;
+
+/// Shared bounded string type for icon theme names and absolute icon paths.
+pub type IconRef = InlineStr<ICON_REF_CAPACITY>;
+
+fn strip_ascii_suffix<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let prefix_len = s.len().checked_sub(suffix.len())?;
+    if !s.is_char_boundary(prefix_len) {
+        return None;
+    }
+    s[prefix_len..]
+        .eq_ignore_ascii_case(suffix)
+        .then_some(&s[..prefix_len])
+}
+
+/// Normalizes an application identifier or launcher stem without heap allocation.
+///
+/// Strips trailing `.desktop` and `-app` suffixes (case-insensitively).
+#[must_use]
+pub fn normalize_app_id(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let without_desktop = strip_ascii_suffix(trimmed, ".desktop").unwrap_or(trimmed);
+    if let Some(prefix) = strip_ascii_suffix(without_desktop, "-app") {
+        if !prefix.is_empty() {
+            return prefix;
+        }
+    }
+    without_desktop
+}
+
+/// Extracts the reverse-DNS leaf of a normalized application identifier without heap allocation.
+#[must_use]
+pub fn normalized_app_leaf(raw: &str) -> &str {
+    let norm = normalize_app_id(raw);
+    let leaf = norm.rsplit('.').next().unwrap_or(norm);
+    if let Some(prefix) = strip_ascii_suffix(leaf, "-app") {
+        if !prefix.is_empty() {
+            return prefix;
+        }
+    }
+    leaf
+}
+
+/// Resolves known third-party and packaging aliases to a canonical icon/app identifier.
+#[must_use]
+pub fn canonical_app_alias(raw: &str) -> Option<&'static str> {
+    const ALIASES: &[(&str, &[&str])] = &[
+        (
+            "chatgpt",
+            &[
+                "chatgpt",
+                "com.openai.chatgpt",
+                "openai-chatgpt",
+                "openai-codex-electron",
+                "chatgpt-desktop",
+                "arenade-cobre-chatgpt",
+            ],
+        ),
+        (
+            "antigravity",
+            &[
+                "antigravity",
+                "antigravity-app",
+                "com.google.antigravity",
+                "google-antigravity",
+                "arenade-cobre-antigravity",
+            ],
+        ),
+        (
+            "firefox",
+            &[
+                "firefox",
+                "firefox-esr",
+                "firefox_firefox",
+                "org.mozilla.firefox",
+                "arenade-cobre-firefox",
+            ],
+        ),
+    ];
+    let trimmed = raw.trim();
+    let without_desktop = strip_ascii_suffix(trimmed, ".desktop").unwrap_or(trimmed);
+    let base = strip_ascii_suffix(without_desktop, "-symbolic").unwrap_or(without_desktop);
+    let norm = normalize_app_id(base);
+    let leaf = normalized_app_leaf(base);
+    for &(canonical, keys) in ALIASES {
+        if keys.iter().any(|k| {
+            k.eq_ignore_ascii_case(base)
+                || k.eq_ignore_ascii_case(norm)
+                || k.eq_ignore_ascii_case(leaf)
+        }) {
+            return Some(canonical);
+        }
+    }
+    None
+}
+
 /// Maximum number of icons kept in [`IconCache`] before LRU eviction.
 pub const MAX_ICON_SLOTS: usize = 512;
 
 #[derive(Clone, Debug)]
 struct IconSlot {
-    key: InlineStr<96>,
+    key: IconRef,
     size: u16,
     tint_rgba: u32,
     pixmap: Option<Pixmap>,
@@ -328,7 +425,7 @@ struct IconSlot {
 impl Default for IconSlot {
     fn default() -> Self {
         Self {
-            key: InlineStr::new(),
+            key: IconRef::new(),
             size: 0,
             tint_rgba: 0,
             pixmap: None,
@@ -339,9 +436,9 @@ impl Default for IconSlot {
     }
 }
 
-type IconRequest = (InlineStr<96>, u16, ColorRgba);
+type IconRequest = (IconRef, u16, ColorRgba);
 type IconResult = (
-    InlineStr<96>,
+    IconRef,
     u16,
     u32,
     Option<Pixmap>,
@@ -550,7 +647,7 @@ impl IconCache {
         rect: UiRect,
         color: ColorRgba,
     ) -> bool {
-        let mut key = InlineStr::<96>::from_str_truncate("mono:");
+        let mut key = IconRef::from_str_truncate("mono:");
         key.push_str_truncate(name);
         self.draw_icon(canvas, key.as_str(), rect, color)
     }
@@ -660,15 +757,21 @@ impl IconCache {
         let index = self.path_index.as_ref()?;
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
         let lookup = if path.is_absolute() { stem } else { name };
-        let base = lookup.strip_suffix("-symbolic").unwrap_or(lookup);
-        let alias = match base.to_ascii_lowercase().as_str() {
-            "firefox_firefox" | "firefox-esr" | "org.mozilla.firefox" => "firefox",
-            "com.openai.chatgpt" | "chatgpt" => "chatgpt",
-            "ubuntu" | "distributor-logo-ubuntu" => "distributor-logo",
-            _ => base,
-        };
-        let themed = [alias, lookup, base]
+        let base = strip_ascii_suffix(lookup, "-symbolic").unwrap_or(lookup);
+        let norm = normalize_app_id(base);
+        let leaf = normalized_app_leaf(base);
+        let alias = canonical_app_alias(base).or_else(|| {
+            if base.eq_ignore_ascii_case("ubuntu")
+                || base.eq_ignore_ascii_case("distributor-logo-ubuntu")
+            {
+                Some("distributor-logo")
+            } else {
+                None
+            }
+        });
+        let themed = [alias.unwrap_or(""), lookup, base, norm, leaf]
             .into_iter()
+            .filter(|candidate| !candidate.is_empty())
             .filter_map(|candidate| {
                 index
                     .by_name
@@ -2702,5 +2805,68 @@ mod tests {
                 .any(|px| px[0] > 20 || px[1] > 20 || px[2] > 20);
             assert!(painted, "expected vector icon {icon:?} to draw pixels");
         }
+    }
+
+    #[test]
+    fn icon_cache_preserves_long_absolute_paths_over_96_bytes() {
+        let dir = std::env::temp_dir().join(format!(
+            "arenade-long-icon-path-{}/home/usuario_muy_largo_ubuntu/.local/share/icons/hicolor/256x256/apps",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("antigravity-desktop-custom.png");
+        let path_str = path.to_str().unwrap();
+        assert!(path_str.len() > 96, "expected path > 96 bytes: {path_str}");
+        let mut source = Pixmap::new(32, 32).unwrap();
+        source.fill(tiny_skia::Color::from_rgba8(200, 110, 40, 255));
+        source.save_png(&path).unwrap();
+
+        let mut cache = IconCache::new("Adwaita");
+        let mut canvas = SurfaceCanvas::new(36, 36).unwrap();
+        let rect = UiRect::new(2.0, 2.0, 32.0, 32.0);
+        assert!(cache.draw_icon(&mut canvas, path_str, rect, ColorRgba::rgb(255, 255, 255)));
+        assert!(
+            cache
+                .slots
+                .iter()
+                .any(|slot| slot.occupied && slot.key.as_str() == path_str),
+            "long absolute icon key must not truncate"
+        );
+        let _ = std::fs::remove_dir_all(
+            std::env::temp_dir().join(format!("arenade-long-icon-path-{}", std::process::id())),
+        );
+    }
+
+    #[test]
+    fn source_path_normalizes_app_suffix_reverse_dns_and_aliases() {
+        let root = std::env::temp_dir().join(format!("arenade-alias-idx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let apps_dir = root.join("ArenaDE-Cobre/32x32/apps");
+        std::fs::create_dir_all(&apps_dir).unwrap();
+        for icon in ["antigravity.png", "chatgpt.png", "mytool.png"] {
+            std::fs::write(apps_dir.join(icon), b"").unwrap();
+        }
+        let mut index = IconIndex::default();
+        index_icon_dir(&apps_dir, 0, Some(32), &mut index);
+        let mut cache = IconCache::new("ArenaDE-Cobre");
+        cache.path_index = Some(index);
+
+        for (query, expected_file) in [
+            ("antigravity-app", "antigravity.png"),
+            ("Antigravity-app.desktop", "antigravity.png"),
+            ("com.google.antigravity", "antigravity.png"),
+            ("com.openai.chatgpt", "chatgpt.png"),
+            ("Chatgpt", "chatgpt.png"),
+            ("openai-codex-electron", "chatgpt.png"),
+            ("org.example.mytool-app.desktop", "mytool.png"),
+        ] {
+            let resolved = cache
+                .source_path(query, 32)
+                .unwrap_or_else(|| panic!("expected themed match for {query}"));
+            assert_eq!(resolved, apps_dir.join(expected_file));
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -6,15 +6,14 @@ mod center;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use core_arena::{Bump, CycleArena, FixedSlotArena, InlineStr};
 use core_ui::{
     run_layer_app, Anchor, ArenaConfig, ColorRgba, IconCache, InputState, KeyboardInteractivity,
-    Layer, LayerAppHandler, LayerSurfaceConfig, RectWidget, SurfaceCanvas, TextAlign, TextEngine,
-    Theme, UiRect,
+    Layer, LayerAppHandler, LayerSurfaceConfig, LocalTimezone, RectWidget, SurfaceCanvas,
+    TextAlign, TextEngine, Theme, UiRect, WakeHandle,
 };
 use zbus::blocking::connection::Builder as ConnBuilder;
 use zbus::zvariant::{OwnedValue, Value};
@@ -27,7 +26,7 @@ const MAX_UNATTENDED: usize = 16;
 struct NotificationSlot {
     id: u32,
     app_name: InlineStr<48>,
-    app_icon: InlineStr<48>,
+    app_icon: core_ui::IconRef,
     summary: InlineStr<96>,
     body: InlineStr<160>,
     action_label: InlineStr<32>,
@@ -56,7 +55,7 @@ struct NotifyPush {
     id: Option<u32>,
     replaces_id: u32,
     app_name: InlineStr<48>,
-    app_icon: InlineStr<48>,
+    app_icon: core_ui::IconRef,
     summary: InlineStr<96>,
     body: InlineStr<160>,
     action_label: InlineStr<32>,
@@ -253,6 +252,15 @@ impl NotifyStore {
         }
         removed
     }
+
+    fn next_expiry(&self, now: Instant) -> Option<Duration> {
+        self.slots
+            .iter()
+            .filter(|(_, slot)| !slot.persistent)
+            .map(|(_, slot)| slot.expires_at)
+            .min()
+            .map(|earliest| earliest.saturating_duration_since(now))
+    }
 }
 
 enum NotifyEvent {
@@ -263,6 +271,9 @@ enum NotifyEvent {
 struct NotificationsDbus {
     tx: mpsc::Sender<NotifyEvent>,
     next_id: Arc<AtomicU32>,
+    waker: Arc<OnceLock<WakeHandle>>,
+    blacklist: Arc<Mutex<InlineStr<192>>>,
+    tz: LocalTimezone,
 }
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
@@ -305,8 +316,12 @@ impl NotificationsDbus {
             .get(1)
             .map(|s| InlineStr::from_str_truncate(s))
             .unwrap_or_default();
-        let cfg = ArenaConfig::load_or_default();
-        if !is_blacklisted(cfg.notify_blacklist.as_str(), &app_name) {
+        let blacklisted = self
+            .blacklist
+            .lock()
+            .map(|bl| is_blacklisted(bl.as_str(), &app_name))
+            .unwrap_or(false);
+        if !blacklisted {
             let image = hints
                 .get("image-path")
                 .or_else(|| hints.get("image_path"))
@@ -318,7 +333,7 @@ impl NotificationsDbus {
                         ""
                     }
                 });
-            center::append_history_entry(&app_name, &summary, &body, &app_icon, image);
+            center::append_history_entry(&self.tz, &app_name, &summary, &body, &app_icon, image);
         }
         let _ = self.tx.send(NotifyEvent::Push(Box::new(NotifyPush {
             id: Some(id),
@@ -331,11 +346,17 @@ impl NotificationsDbus {
             urgency,
             expire_timeout_ms: expire_timeout,
         })));
+        if let Some(w) = self.waker.get() {
+            w.wake();
+        }
         id
     }
 
     fn close_notification(&self, id: u32) {
         let _ = self.tx.send(NotifyEvent::Close(id));
+        if let Some(w) = self.waker.get() {
+            w.wake();
+        }
     }
 }
 
@@ -343,18 +364,38 @@ struct NotifyLayerApp {
     store: NotifyStore,
     icons: IconCache,
     rx: mpsc::Receiver<NotifyEvent>,
+    dbus_waker: Arc<OnceLock<WakeHandle>>,
+    shared_blacklist: Arc<Mutex<InlineStr<192>>>,
+    focus: center::FocusCache,
     dirty_after_click: bool,
     configured_dnd: bool,
 }
 
 impl NotifyLayerApp {
     fn new(rx: mpsc::Receiver<NotifyEvent>, cfg: &ArenaConfig) -> Self {
+        Self::new_with_shared(
+            rx,
+            cfg,
+            Arc::new(OnceLock::new()),
+            Arc::new(Mutex::new(cfg.notify_blacklist)),
+        )
+    }
+
+    fn new_with_shared(
+        rx: mpsc::Receiver<NotifyEvent>,
+        cfg: &ArenaConfig,
+        dbus_waker: Arc<OnceLock<WakeHandle>>,
+        shared_blacklist: Arc<Mutex<InlineStr<192>>>,
+    ) -> Self {
         let mut store = NotifyStore::new();
         store.apply_config(cfg);
         Self {
             store,
-            icons: IconCache::new(cfg.icon_theme.as_str()),
+            icons: IconCache::new_background(cfg.icon_theme.as_str()),
             rx,
+            dbus_waker,
+            shared_blacklist,
+            focus: center::FocusCache::new(),
             dirty_after_click: false,
             configured_dnd: cfg.notify_dnd,
         }
@@ -366,6 +407,7 @@ impl NotifyLayerApp {
             dirty = true;
             match ev {
                 NotifyEvent::Push(msg) => {
+                    self.store.dnd = self.configured_dnd || self.focus.is_active();
                     let _ = self.store.push(&msg, now);
                 }
                 NotifyEvent::Close(id) => {
@@ -379,17 +421,43 @@ impl NotifyLayerApp {
 }
 
 impl LayerAppHandler for NotifyLayerApp {
+    fn set_waker(&mut self, waker: WakeHandle) {
+        let _ = self.dbus_waker.set(waker.clone());
+        self.icons.set_waker(waker);
+    }
+
+    fn poll_background(&mut self) -> bool {
+        let mut dirty = self.icons.poll();
+        dirty |= self.drain_events(Instant::now());
+        dirty
+    }
+
     fn on_config_reload(&mut self, cfg: &ArenaConfig) {
         self.store.apply_config(cfg);
         self.configured_dnd = cfg.notify_dnd;
+        if let Ok(mut bl) = self.shared_blacklist.lock() {
+            *bl = cfg.notify_blacklist;
+        }
         self.icons.set_theme(cfg.icon_theme.as_str());
     }
 
     fn on_tick(&mut self) -> bool {
-        self.store.dnd = self.configured_dnd || center::focus_active();
+        self.store.dnd = self.configured_dnd || self.focus.is_active();
         let mut dirty = std::mem::take(&mut self.dirty_after_click);
         dirty |= self.drain_events(Instant::now());
         dirty
+    }
+
+    fn next_timer_timeout(&self) -> Option<Duration> {
+        if self.dirty_after_click {
+            Some(Duration::ZERO)
+        } else {
+            self.store.next_expiry(Instant::now())
+        }
+    }
+
+    fn on_timer_ready(&mut self) -> bool {
+        self.on_tick()
     }
 
     fn input_region_rect(&self) -> Option<UiRect> {
@@ -585,9 +653,18 @@ pub fn run_main() {
         return;
     }
 
+    let arena_cfg = ArenaConfig::load_or_default();
     let (tx, rx) = mpsc::channel();
     let next_id = Arc::new(AtomicU32::new(1));
-    let dbus_service = NotificationsDbus { tx, next_id };
+    let dbus_waker = Arc::new(OnceLock::new());
+    let shared_blacklist = Arc::new(Mutex::new(arena_cfg.notify_blacklist));
+    let dbus_service = NotificationsDbus {
+        tx,
+        next_id,
+        waker: Arc::clone(&dbus_waker),
+        blacklist: Arc::clone(&shared_blacklist),
+        tz: LocalTimezone::load_system(),
+    };
 
     let _conn = match ConnBuilder::session()
         .and_then(|b| b.name("org.freedesktop.Notifications"))
@@ -601,8 +678,6 @@ pub fn run_main() {
             std::process::exit(0);
         }
     };
-
-    let arena_cfg = ArenaConfig::load_or_default();
     let (anchor, margin) = match arena_cfg.notify_position.as_str() {
         "top-left" => (Anchor::TOP | Anchor::LEFT, (10, 0, 0, 10)),
         "top-center" => (Anchor::TOP, (10, 0, 0, 0)),
@@ -626,10 +701,13 @@ pub fn run_main() {
         exclusive_zone: 0,
         keyboard_interactivity: KeyboardInteractivity::None,
         margin,
-        tick_interval: Duration::from_millis(200),
+        tick_interval: Duration::from_secs(2),
     };
 
-    if let Err(err) = run_layer_app(cfg, NotifyLayerApp::new(rx, &arena_cfg)) {
+    if let Err(err) = run_layer_app(
+        cfg,
+        NotifyLayerApp::new_with_shared(rx, &arena_cfg, dbus_waker, shared_blacklist),
+    ) {
         eprintln!("rx-notify: Wayland error: {err}");
         std::process::exit(1);
     }

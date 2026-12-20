@@ -32,6 +32,8 @@ struct PinApp {
     ocr_mode: bool,
     ocr_result: Option<OcrResult>,
     ocr_drag_start: Option<(f32, f32)>,
+    waker: Option<core_ui::WakeHandle>,
+    ocr_rx: Option<std::sync::mpsc::Receiver<Result<OcrResult, String>>>,
 }
 
 impl PinApp {
@@ -45,18 +47,55 @@ impl PinApp {
             self.ocr_drag_start = None;
             return;
         }
-        if self.ocr_result.is_none() {
-            if let Ok(res) = ocr::run_ocr(&self.pixmap) {
-                self.ocr_result = Some(res);
-            }
-        }
         if self.ocr_result.is_some() {
             self.ocr_mode = true;
+            return;
         }
+        if self.ocr_rx.is_some() {
+            return;
+        }
+        let pm = self.pixmap.clone();
+        let waker = self.waker.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.ocr_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = ocr::run_ocr(&pm);
+            let _ = tx.send(res);
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
     }
 }
 
 impl LayerAppHandler for PinApp {
+    fn on_tick(&mut self) -> bool {
+        false
+    }
+
+    fn set_waker(&mut self, waker: core_ui::WakeHandle) {
+        self.waker = Some(waker);
+    }
+
+    fn poll_background(&mut self) -> bool {
+        let Some(rx) = self.ocr_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Ok(res)) => {
+                self.ocr_result = Some(res);
+                self.ocr_mode = true;
+                self.ocr_rx = None;
+                true
+            }
+            Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.ocr_rx = None;
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+        }
+    }
+
     fn take_geometry_update(&mut self) -> Option<((i32, i32, i32, i32), (u32, u32))> {
         self.pending_geom.take()
     }
@@ -323,6 +362,8 @@ pub fn run_pin_window(path: &Path, initial_pos: Option<(i32, i32)>) -> Result<()
         ocr_mode: false,
         ocr_result: None,
         ocr_drag_start: None,
+        waker: None,
+        ocr_rx: None,
     };
 
     run_layer_app(

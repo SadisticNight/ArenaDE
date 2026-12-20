@@ -165,11 +165,40 @@ pub fn shortcuts_with_menu_default(content: String) -> String {
 /// Maximum number of configured autostart commands stored inline.
 pub const MAX_AUTOSTART: usize = 8;
 
+/// Browser content appearance; compositor decorations remain desktop-owned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BrowserAppearance {
+    #[default]
+    Automatic,
+    Arena,
+    Own,
+}
+
+impl BrowserAppearance {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::Arena => "arenade",
+            Self::Own => "own",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "automatic" => Some(Self::Automatic),
+            "arenade" => Some(Self::Arena),
+            "own" => Some(Self::Own),
+            _ => None,
+        }
+    }
+}
+
 /// Global configuration loaded at startup by `core-ui`, `rx-panel`, `rx-bg`, `rx-power`, and `rx-settings`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArenaConfig {
     pub theme: Theme,
     pub window_material: crate::Material,
+    pub browser_appearance: BrowserAppearance,
     pub menu_transparency: u8,
     pub menu_blur: bool,
     pub menu_follow_gtk: bool,
@@ -189,7 +218,7 @@ pub struct ArenaConfig {
     pub panel_output: InlineStr<64>,
     pub panel_plugins: InlineStr<192>,
     pub quicklaunch: InlineStr<4096>,
-    pub panel_menu_icon: InlineStr<128>,
+    pub panel_menu_icon: crate::IconRef,
     pub panel_menu_show_text: bool,
     pub panel_hidable: bool,
     pub panel_locked: bool,
@@ -281,6 +310,7 @@ impl Default for ArenaConfig {
     fn default() -> Self {
         Self {
             window_material: crate::Material::default(),
+            browser_appearance: BrowserAppearance::default(),
             menu_transparency: 20,
             menu_blur: true,
             menu_follow_gtk: true,
@@ -741,6 +771,11 @@ impl ArenaConfig {
             out,
             "window_material = \"{}\"",
             self.window_material.kind.as_str()
+        );
+        let _ = writeln!(
+            out,
+            "browser_appearance = \"{}\"",
+            self.browser_appearance.as_str()
         );
         let _ = writeln!(out, "material_opacity = {}", self.window_material.opacity);
         let _ = writeln!(
@@ -1480,6 +1515,11 @@ impl ArenaConfig {
                 cfg.lock_appearance.parse_setting(key, val);
             }
             match key {
+                "browser_appearance" => {
+                    if let Some(mode) = BrowserAppearance::parse(val) {
+                        cfg.browser_appearance = mode;
+                    }
+                }
                 "window_material" => {
                     if let Some(kind) = crate::MaterialKind::parse(val) {
                         cfg.window_material.kind = kind;
@@ -2297,6 +2337,32 @@ pub fn spawn_screen_locker() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browser_appearance_defaults_and_roundtrips() {
+        assert_eq!(
+            ArenaConfig::parse_toml("").browser_appearance,
+            BrowserAppearance::Automatic
+        );
+        for mode in [
+            BrowserAppearance::Automatic,
+            BrowserAppearance::Arena,
+            BrowserAppearance::Own,
+        ] {
+            let cfg = ArenaConfig {
+                browser_appearance: mode,
+                ..ArenaConfig::default()
+            };
+            assert_eq!(
+                ArenaConfig::parse_toml(&cfg.to_toml_string()).browser_appearance,
+                mode
+            );
+        }
+        assert_eq!(
+            ArenaConfig::parse_toml("browser_appearance = \"invalid\"").browser_appearance,
+            BrowserAppearance::Automatic
+        );
+    }
+
     #[test]
     fn startup_sound_preserves_legacy_default_and_roundtrips_disabled() {
         assert!(super::ArenaConfig::parse_toml("[session]\n").startup_sound_enabled);

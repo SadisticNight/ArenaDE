@@ -361,7 +361,7 @@ pub struct DirEntrySlot {
     pub is_dir: bool,
     pub is_shortcut: bool,
     pub display_name: InlineStr<64>,
-    pub icon_override: InlineStr<64>,
+    pub icon_override: core_ui::IconRef,
     pub size_bytes: u64,
     pub modified_secs: u64,
     pub created_secs: u64,

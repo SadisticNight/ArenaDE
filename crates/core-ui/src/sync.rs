@@ -145,6 +145,83 @@ gtk-cursor-theme-size = {cursor_size}\n"
     std::fs::write(path, content).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
+/// Writes `~/.icons/default/index.theme` so XWayland and fallback libXcursor clients
+/// resolve the active ArenaDE cursor theme and size.
+pub fn write_default_cursor_theme(
+    path: &Path,
+    cursor_theme: &str,
+    cursor_size: u32,
+) -> Result<(), String> {
+    let theme = cursor_theme.trim();
+    if theme.is_empty() {
+        return Ok(());
+    }
+    let size = cursor_size.clamp(12, 96);
+    let content = format!(
+        "# Managed by ArenaDE (core_ui::sync)\n\
+[Icon Theme]\n\
+Name=Default\n\
+Comment=Default cursor theme\n\
+Inherits={theme}\n\
+Size={size}\n"
+    );
+    if let Ok(existing) = std::fs::read_to_string(path) {
+        if existing == content {
+            return Ok(());
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    std::fs::write(path, content).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+/// Synchronizes `org.gnome.desktop.interface` `cursor-theme` and `cursor-size` via `gsettings`
+/// so GTK 3/4, libadwaita, portal, and Electron/browser apps update their cursor live.
+pub fn sync_gsettings_cursor(cursor_theme: &str, cursor_size: u32) {
+    let theme = cursor_theme.trim();
+    if !theme.is_empty() {
+        let _ = Command::new("gsettings")
+            .args(["set", "org.gnome.desktop.interface", "cursor-theme", theme])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let size = cursor_size.clamp(12, 96).to_string();
+    let _ = Command::new("gsettings")
+        .args(["set", "org.gnome.desktop.interface", "cursor-size", &size])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn sync_session_cursor_env(cursor_theme: &str, cursor_size: u32) {
+    let theme = cursor_theme.trim();
+    let size_arg = format!("XCURSOR_SIZE={}", cursor_size.clamp(12, 96));
+    let theme_arg = (!theme.is_empty()).then(|| format!("XCURSOR_THEME={theme}"));
+    let mut args: Vec<&str> = Vec::with_capacity(2);
+    if let Some(ref t) = theme_arg {
+        args.push(t.as_str());
+    }
+    args.push(size_arg.as_str());
+
+    let _ = Command::new("dbus-update-activation-environment")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = Command::new("systemctl")
+        .args(["--user", "set-environment"])
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 /// Synchronizes `org.gnome.desktop.interface` `color-scheme` and `gtk-theme` via `gsettings`
 /// so `xdg-desktop-portal`, GTK 4/libadwaita, and Electron/browser apps follow the active mode.
 pub fn sync_gsettings_theme(gtk_theme: &str, is_dark: bool) {
@@ -425,6 +502,11 @@ pub fn sync_desktop_appearance_in(config_dir: &Path, cfg: &ArenaConfig) -> Resul
         cfg.cursor_theme.as_str(),
         cfg.cursor_size,
     )?;
+    write_default_cursor_theme(
+        &home_dir.join(".icons/default/index.theme"),
+        cfg.cursor_theme.as_str(),
+        cfg.cursor_size,
+    )?;
     crate::fluent_theme::sync_fluent_theme_in(home_dir, config_dir, cfg)?;
     crate::gtk_theme::install_gtk_themes_in(home_dir, config_dir, active_gtk, &gtk_opts)?;
     crate::materials::install_gtk_material_in(home_dir, config_dir, cfg)?;
@@ -438,8 +520,10 @@ pub fn sync_desktop_appearance(cfg: &ArenaConfig) -> Result<(), String> {
     let config_dir = Path::new(&home).join(".config");
     sync_desktop_appearance_in(&config_dir, cfg)?;
     sync_gsettings_theme(cfg.gtk_theme.as_str(), cfg.theme.is_dark);
+    sync_gsettings_cursor(cfg.cursor_theme.as_str(), cfg.cursor_size);
 
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        sync_session_cursor_env(cfg.cursor_theme.as_str(), cfg.cursor_size);
         for qdbus in ["qdbus6", "qdbus"] {
             if Command::new(qdbus)
                 .args(["org.kde.KWin", "/KWin", "reconfigure"])
@@ -520,6 +604,15 @@ mod tests {
         assert!(gtk2.contains("gtk-theme-name ="));
         assert!(gtk2.contains("gtk-icon-theme-name = \"Fekete\""));
         assert!(gtk2.contains("gtk-cursor-theme-name = \"Oxygen_Black\""));
+
+        let default_cursor =
+            std::fs::read_to_string(tmp.join(".icons/default/index.theme")).unwrap();
+        assert!(default_cursor.contains("Inherits=Oxygen_Black"));
+        assert!(default_cursor.contains("Size=24"));
+
+        let labwc_env = std::fs::read_to_string(tmp.join("labwc/environment")).unwrap();
+        assert!(labwc_env.contains("XCURSOR_THEME=Oxygen_Black"));
+        assert!(labwc_env.contains("XCURSOR_SIZE=24"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

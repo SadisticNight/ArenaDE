@@ -5,12 +5,13 @@
 mod native;
 
 use core_arena::InlineStr;
+use core_ui::wayland::WakeHandle;
 use std::collections::HashMap;
 use std::io::Read;
 use std::os::unix::net::UnixStream;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    mpsc, Arc, Mutex,
+    mpsc, Arc, Mutex, OnceLock,
 };
 use std::time::Duration;
 use tiny_skia::Pixmap;
@@ -45,6 +46,7 @@ pub struct Controller {
     tx: Option<mpsc::SyncSender<Request>>,
     result: Arc<Mutex<Option<ResultBatch>>>,
     cancel: Arc<AtomicU64>,
+    waker: Arc<OnceLock<WakeHandle>>,
     generation: u64,
     targets: [Target; MAX_VISIBLE],
     len: usize,
@@ -62,11 +64,13 @@ impl Controller {
         let worker_result = result.clone();
         let cancel = Arc::new(AtomicU64::new(0));
         let worker_cancel = cancel.clone();
+        let waker = Arc::new(OnceLock::<WakeHandle>::new());
+        let worker_waker = waker.clone();
         let sender = if live {
             std::thread::Builder::new()
                 .name("panel-previews".into())
                 .stack_size(512 * 1024)
-                .spawn(move || worker(requests, worker_result, worker_cancel))
+                .spawn(move || worker(requests, worker_result, worker_cancel, worker_waker))
                 .ok()
                 .map(|_| tx)
         } else {
@@ -76,6 +80,7 @@ impl Controller {
             tx: sender,
             result,
             cancel,
+            waker,
             generation: 0,
             targets: [Target::default(); MAX_VISIBLE],
             len: 0,
@@ -87,6 +92,10 @@ impl Controller {
             last_active: InlineStr::new(),
         }
     }
+    pub fn set_waker(&self, waker: WakeHandle) {
+        let _ = self.waker.set(waker);
+    }
+
     pub fn request(&mut self, targets: [Target; MAX_VISIBLE], len: usize) {
         if !self.priming && self.generation != 0 && self.targets == targets && self.len == len {
             return;
@@ -211,6 +220,7 @@ fn worker(
     rx: mpsc::Receiver<Request>,
     result: Arc<Mutex<Option<ResultBatch>>>,
     cancel: Arc<AtomicU64>,
+    waker: Arc<OnceLock<WakeHandle>>,
 ) {
     let mut native = None;
     let kwin_capture_allowed = !std::path::Path::new("/sys/module/vmwgfx").is_dir();
@@ -250,12 +260,19 @@ fn worker(
             };
             images[i] = image;
         }
+        let mut notified = false;
         if let Ok(mut slot) = result.lock() {
             if cancel.load(Ordering::Acquire) == request.generation {
                 *slot = Some(ResultBatch {
                     generation: request.generation,
                     images,
                 });
+                notified = true;
+            }
+        }
+        if notified {
+            if let Some(w) = waker.get() {
+                w.wake();
             }
         }
     }

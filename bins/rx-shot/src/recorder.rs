@@ -374,6 +374,9 @@ impl Drop for RecorderApp {
 }
 
 impl LayerAppHandler for RecorderApp {
+    fn on_tick(&mut self) -> bool {
+        false
+    }
     fn next_timer_timeout(&self) -> Option<Duration> {
         matches!(self.state, RecState::Recording | RecState::Countdown(_))
             .then(|| self.next_tick.saturating_duration_since(Instant::now()))
@@ -727,6 +730,10 @@ pub fn run_recording_bar(
 struct RecordBorderApp;
 
 impl LayerAppHandler for RecordBorderApp {
+    fn on_tick(&mut self) -> bool {
+        false
+    }
+
     fn input_region_rect(&self) -> Option<UiRect> {
         Some(UiRect::new(0.0, 0.0, 0.0, 0.0))
     }

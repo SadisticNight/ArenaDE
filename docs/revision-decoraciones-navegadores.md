@@ -1,5 +1,10 @@
 # Decoraciones de Firefox y Brave en Wayland
 
+> Actualización: la aplicación permanente de preferencias descrita en esta
+> revisión se sustituye por valores iniciales que respetan cambios posteriores.
+> Véase [Apariencia automática y temas personalizados](revision-apariencia-automatica-navegadores.md).
+
+
 ## Corrección
 
 La barra de título la dibuja labwc con el tema de ArenaDE y su distribución

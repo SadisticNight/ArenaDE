@@ -186,6 +186,16 @@ impl ClockConfig {
             .and_then(|()| std::fs::rename(tmp, p))
             .is_ok()
     }
+    pub fn shows_seconds(&self) -> bool {
+        if self.flags[MANUAL] {
+            let p = self.pattern.as_str();
+            ["%S", "%T", "%X", "%r", "%c", "%s"]
+                .iter()
+                .any(|token| p.contains(token))
+        } else {
+            self.flags[SECONDS]
+        }
+    }
     pub fn timezone(&self, i: usize) -> LocalTimezone {
         let z = self.zones[i.min(self.len - 1)].as_str();
         if z == "Local" {

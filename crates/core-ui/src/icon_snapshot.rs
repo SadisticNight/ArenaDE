@@ -203,7 +203,7 @@ fn decode(cache: &mut IconCache, bytes: &[u8]) -> Option<()> {
     // Decode fully before importing so a truncated snapshot never leaves partial state.
     let mut slots = Vec::with_capacity(count);
     for _ in 0..count {
-        let key = core_arena::InlineStr::from_str_truncate(input.text(96)?);
+        let key = super::IconRef::from_str_truncate(input.text(super::ICON_REF_CAPACITY)?);
         let path = PathBuf::from(input.text(512)?);
         let source = Source {
             path,
@@ -282,5 +282,38 @@ mod tests {
             assert!(decode(&mut broken, &bytes[..truncated]).is_none());
             assert!(broken.slots.iter().all(|s| !s.occupied));
         }
+    }
+
+    #[test]
+    fn startup_rasters_preserve_long_absolute_icon_keys_over_96_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir
+            .path()
+            .join("home/usuario_muy_largo_ubuntu/.local/share/icons/hicolor/256x256/apps");
+        std::fs::create_dir_all(&nested).unwrap();
+        let source = nested.join("antigravity.png");
+        let long_key = source.to_str().unwrap();
+        assert!(long_key.len() > 96, "expected key > 96 bytes: {long_key}");
+        std::fs::write(&source, b"source").unwrap();
+        let snapshot = dir.path().join("snapshot");
+        let mut image = Pixmap::new(32, 32).unwrap();
+        image.fill(tiny_skia::Color::from_rgba8(10, 40, 80, 255));
+
+        let mut warm = IconCache::new("test-theme");
+        warm.store_slot(
+            long_key,
+            32,
+            0xffffffff,
+            Some(image),
+            Source::capture(source).map(Box::new),
+        );
+        save(&warm, &snapshot).unwrap();
+
+        let mut fresh = IconCache::new("test-theme");
+        load(&mut fresh, &snapshot);
+        assert!(fresh
+            .slots
+            .iter()
+            .any(|s| s.occupied && s.key.as_str() == long_key && s.pixmap.is_some()));
     }
 }

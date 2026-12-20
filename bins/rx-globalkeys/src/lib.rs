@@ -114,6 +114,13 @@ fn combo_to_labwc_key(combo: &str) -> String {
             "shift" => "S".to_string(),
             "super" | "meta" | "win" => "W".to_string(),
             "esc" | "escape" => "Escape".to_string(),
+            "space" => "space".to_string(),
+            "return" | "enter" => "Return".to_string(),
+            "backspace" => "BackSpace".to_string(),
+            "delete" | "del" => "Delete".to_string(),
+            "tab" => "Tab".to_string(),
+            "pageup" | "page_up" => "Page_Up".to_string(),
+            "pagedown" | "page_down" => "Page_Down".to_string(),
             other if other.len() == 1 => other.to_string(),
             other => p.to_string().replace(other, p), // keep key name like F1, Return, Tab
         };
@@ -1193,5 +1200,16 @@ mod tests {
         assert!(xml.contains(r#"key="Print""#));
         assert!(xml.contains(r#"command="rx-shot""#));
         assert!(!xml.contains("screengrab"));
+    }
+
+    #[test]
+    fn normalizes_special_keysyms_for_labwc_xkb() {
+        assert_eq!(combo_to_labwc_key("Super+Space"), "W-space");
+        assert_eq!(combo_to_labwc_key("Control+Enter"), "C-Return");
+        assert_eq!(combo_to_labwc_key("Alt+Backspace"), "A-BackSpace");
+        assert_eq!(combo_to_labwc_key("Control+Alt+Del"), "C-A-Delete");
+        assert_eq!(combo_to_labwc_key("Alt+Tab"), "A-Tab");
+        assert_eq!(combo_to_labwc_key("Control+PageUp"), "C-Page_Up");
+        assert_eq!(combo_to_labwc_key("Control+Page_Down"), "C-Page_Down");
     }
 }

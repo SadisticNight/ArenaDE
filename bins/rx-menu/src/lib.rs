@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use core_arena::{ArenaVec, Bump, CycleArena, FixedSlotArena, InlineStr};
 use core_ui::{
-    run_layer_app, Anchor, ArenaConfig, IconCache, InputState, KeyboardInteractivity, Layer,
-    LayerAppHandler, LayerSurfaceConfig, ListItem, ListScrollState, ListWidget, RectWidget,
+    run_layer_app, Anchor, ArenaConfig, IconCache, IconRef, InputState, KeyboardInteractivity,
+    Layer, LayerAppHandler, LayerSurfaceConfig, ListItem, ListScrollState, ListWidget, RectWidget,
     SurfaceCanvas, TextAlign, TextEngine, TextInputWidget, Theme, UiRect,
 };
 
@@ -109,7 +109,7 @@ struct MenuEntrySlot {
     name: InlineStr<64>,
     exec: InlineStr<128>,
     comment: InlineStr<64>,
-    icon: InlineStr<64>,
+    icon: IconRef,
     category: AppCategory,
 }
 
@@ -220,7 +220,7 @@ fn parse_desktop_at(content: &str, path: Option<&std::path::Path>) -> Option<Men
     let mut name = InlineStr::<64>::new();
     let mut raw_exec = None;
     let mut comment = InlineStr::<64>::new();
-    let mut icon = InlineStr::<64>::new();
+    let mut icon = IconRef::new();
     let mut category = AppCategory::Accessories;
     let mut is_app = true;
     let mut hidden = false;
@@ -2519,5 +2519,16 @@ mod tests {
             all_req.uri_list,
             "file:///usr/share/applications/rx-calc.desktop\r\n"
         );
+    }
+
+    #[test]
+    fn parse_desktop_content_preserves_long_absolute_icon_paths_over_80_bytes() {
+        let long_icon = "/home/usuario_muy_largo_ubuntu/.local/share/icons/hicolor/256x256/apps/antigravity.png";
+        assert!(long_icon.len() > 80);
+        let desktop = format!(
+            "[Desktop Entry]\nType=Application\nName=Antigravity\nExec=antigravity\nIcon={long_icon}\n"
+        );
+        let entry = parse_desktop_content(&desktop).unwrap();
+        assert_eq!(entry.icon.as_str(), long_icon);
     }
 }

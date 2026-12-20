@@ -24,6 +24,7 @@ class InstallTests(unittest.TestCase):
                         XDG_CONFIG_HOME=str(self.home / ".config"),
                         XDG_DATA_HOME=str(self.home / ".local/share"),
                         XDG_STATE_HOME=str(self.home / ".local/state"),
+                        XDG_CURRENT_DESKTOP="",
                         PATH=f"{self.mock}:/usr/bin:/bin",
                         MOCK_ROOT=str(self.base / "system"),
                         MOCK_LOG=str(self.base / "calls"),
@@ -52,6 +53,10 @@ class InstallTests(unittest.TestCase):
         self.write("dist/terminal.conf", "fixture\n")
         self.stub = self.write("fixture-binary", '''#!/bin/sh
 printf '%s %s\n' "$(basename "$0")" "$*" >> "$MOCK_LOG"
+if [ "$(basename "$0")" = rx-clip ] && [ "$1" = --self-test ] && [ "${MOCK_CLIP_SELF_TEST_FAILURE:-0}" = 1 ]; then
+    echo 'fixture: rx-clip self-test failed' >&2
+    exit 1
+fi
 if [ "$(basename "$0")" = rx-config ] && [ "${MOCK_THEME_FAILURE:-0}" = 1 ]; then
     echo 'fixture: theme sync failed' >&2
     exit 1
@@ -87,6 +92,7 @@ shutil.copy2(root / 'fixture-binary', root / 'target/release/arenade')
         self.command("cc", '#!/bin/sh\ncat >/dev/null\nexit 0\n')
         self.command("pkg-config", '#!/bin/sh\nexit "${MOCK_PKG_FAILURE:-0}"\n')
         self.command("apt-get", '#!/bin/sh\nprintf "apt %s\\n" "$*" >> "$MOCK_LOG"\n')
+        self.command("pkill", '#!/bin/sh\nprintf "pkill %s\\n" "$*" >> "$MOCK_LOG"\nexit "${MOCK_PKILL_STATUS:-1}"\n')
         for name in ("rustc", "xdg-mime", "update-desktop-database", "kbuildsycoca6",
                      "kwriteconfig6", "gtk-update-icon-cache"):
             self.command(name, "#!/bin/sh\nexit 0\n")
@@ -226,6 +232,130 @@ shutil.copy2(root / 'fixture-binary', root / 'target/release/arenade')
         self.run_install("--unknown", success=False)
         self.env["MOCK_UID"] = "0"
         self.assertIn("sin sudo", self.run_install("--no-build", success=False))
+
+    def test_user_desktop_variants_use_themed_icons_and_are_backed_up(self):
+        applications = self.home / ".local/share/applications"
+        applications.mkdir(parents=True)
+        variants = {
+            "ChatGPT.desktop": ("ChatGPT", "chatgpt --profile=main", "chatgpt"),
+            "com.openai.chatgpt.desktop": ("ChatGPT Flatpak", "/usr/bin/chatgpt", "chatgpt"),
+            "antigravity-app.desktop": ("Antigravity", "/opt/antigravity/bin/antigravity %U", "antigravity"),
+            "com.google.antigravity.desktop": ("Antigravity DNS", "/usr/bin/antigravity", "antigravity"),
+        }
+        originals = {}
+        for filename, (app_name, exec_cmd, _) in variants.items():
+            content = (
+                f"[Desktop Entry]\nName={app_name}\nExec={exec_cmd}\n"
+                f"Icon=/opt/vendor/old-{filename}.png\n"
+            )
+            originals[filename] = content
+            (applications / filename).write_text(content)
+
+        self.run_install("--no-build", "--user-only")
+        first_run = {}
+        for filename, (_, exec_cmd, canonical) in variants.items():
+            updated = (applications / filename).read_text()
+            first_run[filename] = updated
+            self.assertIn(f"Exec={exec_cmd}", updated)
+            self.assertIn(f"Icon={canonical}", updated)
+            self.assertNotIn("/opt/vendor/old-", updated)
+            backups = list((self.home / ".local/state/arenade/install-backups").glob(f"*/applications/{filename}"))
+            self.assertIn(originals[filename], [p.read_text() for p in backups])
+
+        self.run_install("--no-build", "--user-only")
+        for filename, expected in first_run.items():
+            self.assertEqual((applications / filename).read_text(), expected)
+
+    def test_system_desktop_variants_copy_to_user_with_themed_icons(self):
+        system = self.base / "xdg/applications"
+        system.mkdir(parents=True)
+        self.env["XDG_DATA_DIRS"] = str(system.parent)
+        system_variants = {
+            "com.google.antigravity.desktop": ("Antigravity", "/usr/bin/antigravity %U", "antigravity"),
+            "openai-codex-electron.desktop": ("ChatGPT", "/opt/openai/codex %U", "chatgpt"),
+        }
+        originals = {}
+        for filename, (app_name, exec_cmd, _) in system_variants.items():
+            content = f"[Desktop Entry]\nName={app_name}\nExec={exec_cmd}\nIcon=vendor-icon\n"
+            originals[filename] = content
+            (system / filename).write_text(content)
+        unrelated = "[Desktop Entry]\nName=OtherApp\nExec=/usr/bin/other\nIcon=other\n"
+        (system / "other-unrelated.desktop").write_text(unrelated)
+
+        self.run_install("--no-build", "--user-only")
+        applications = self.home / ".local/share/applications"
+        for filename, (_, exec_cmd, canonical) in system_variants.items():
+            user_copy = (applications / filename).read_text()
+            self.assertIn(f"Exec={exec_cmd}", user_copy)
+            self.assertIn(f"Icon={canonical}", user_copy)
+            self.assertEqual((system / filename).read_text(), originals[filename])
+        self.assertFalse((applications / "other-unrelated.desktop").exists())
+
+    def test_rx_clip_symlink_self_test_and_virtualbox_launcher_are_applied(self):
+        applications = self.home / ".local/share/applications"
+        applications.mkdir(parents=True)
+        launcher = applications / "virtualbox.desktop"
+        launcher.write_text("[Desktop Entry]\nName=VirtualBox\nExec=VirtualBox %U\n")
+
+        self.run_install("--no-build", "--user-only")
+
+        bin_dir = self.home / ".local/bin"
+        arenade_bin = bin_dir / "arenade"
+        rx_clip = bin_dir / "rx-clip"
+        self.assertTrue(rx_clip.is_symlink())
+        self.assertEqual(os.readlink(rx_clip), "arenade")
+        self.assertEqual((bin_dir / "rx-panel").stat().st_ino, arenade_bin.stat().st_ino)
+        self.assertEqual((bin_dir / "rx-shot").stat().st_ino, arenade_bin.stat().st_ino)
+
+        calls = (self.base / "calls").read_text()
+        self.assertIn("rx-clip --self-test", calls)
+        self.assertNotIn("pkill ", calls)
+        self.assertIn(
+            "Exec=dbus-run-session -- env QT_QPA_PLATFORM=xcb VirtualBox %U",
+            launcher.read_text(),
+        )
+
+    def test_rx_clip_self_test_failure_aborts_install_and_skips_reload(self):
+        self.env["MOCK_CLIP_SELF_TEST_FAILURE"] = "1"
+        self.env["XDG_CURRENT_DESKTOP"] = "ArenaDE"
+        self.env["MOCK_PKILL_STATUS"] = "0"
+
+        output = self.run_install("--no-build", success=False)
+
+        self.assertIn("autocomprobación de rx-clip", output)
+        self.assertFalse((self.base / "system/usr/local/bin/arenade-session").exists())
+        calls = (self.base / "calls").read_text()
+        self.assertIn("rx-clip --self-test", calls)
+        self.assertNotIn("pkill ", calls)
+
+    def test_active_arenade_session_reloads_only_rx_clip(self):
+        self.env["XDG_CURRENT_DESKTOP"] = "ArenaDE"
+        self.env["MOCK_PKILL_STATUS"] = "0"
+
+        output = self.run_install("--no-build", "--user-only")
+
+        self.assertIn("rx-clip reiniciado (SIGTERM)", output)
+        calls = (self.base / "calls").read_text()
+        self.assertIn("pkill -TERM -u 1000 -x rx-clip", calls)
+
+        (self.base / "calls").unlink()
+        self.env["MOCK_PKILL_STATUS"] = "1"
+        output_idle = self.run_install("--no-build", "--user-only")
+        self.assertNotIn("rx-clip reiniciado (SIGTERM)", output_idle)
+        calls_idle = (self.base / "calls").read_text()
+        self.assertIn("pkill -TERM -u 1000 -x rx-clip", calls_idle)
+
+    def test_config_migration_and_repair_never_exclude_rx_clip(self):
+        config = self.home / ".config/arenade/config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            '[session]\nwindow_manager = "labwc"\nsession_modules = "rx-bg,rx-panel,rx-notify"\n'
+        )
+
+        self.run_install("--no-build", "--user-only", "--repair-appearance")
+
+        updated = config.read_text()
+        self.assertIn('session_modules = "rx-bg,rx-panel,rx-notify,rx-clip"', updated)
 
 
 if __name__ == "__main__":

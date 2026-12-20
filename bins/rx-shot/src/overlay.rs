@@ -11,8 +11,7 @@ use core_ui::{
     UiRect,
 };
 use tiny_skia::{
-    FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint, Rect as SkiaRect, Stroke,
-    Transform,
+    LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform,
 };
 
 use crate::icons::{draw_icon, ShotIcon};
@@ -110,6 +109,7 @@ pub struct OverlayApp {
     inline_ops: Vec<InlineOp>,
     inline_active_op: Option<InlineOp>,
     inline_drawing: bool,
+    selection_mask: Option<tiny_skia::Mask>,
     outcome: Rc<RefCell<OverlayOutcome>>,
 }
 
@@ -147,6 +147,7 @@ impl OverlayApp {
             inline_ops: Vec::new(),
             inline_active_op: None,
             inline_drawing: false,
+            selection_mask: None,
             outcome,
         }
     }
@@ -189,7 +190,7 @@ impl OverlayApp {
         }
     }
 
-    fn draw_un_dimmed_rect(&self, canvas: &mut SurfaceCanvas, sel: SelectionRect, w: f32, h: f32) {
+    fn draw_un_dimmed_rect(&mut self, canvas: &mut SurfaceCanvas, sel: SelectionRect, w: f32, h: f32) {
         let Some(ref pm) = self.frozen else {
             canvas.fill_rect(
                 UiRect::new(sel.x as f32, sel.y as f32, sel.w as f32, sel.h as f32),
@@ -199,26 +200,37 @@ impl OverlayApp {
         };
         let sx = pm.width() as f32 / w.max(1.0);
         let sy = pm.height() as f32 / h.max(1.0);
-        let clip_rect = SkiaRect::from_xywh(sel.x as f32, sel.y as f32, sel.w as f32, sel.h as f32);
-        if let Some(cr) = clip_rect {
-            let mut pb = PathBuilder::new();
-            pb.push_rect(cr);
-            if let Some(path) = pb.finish() {
-                let mut mask = tiny_skia::Mask::new(canvas.width(), canvas.height());
-                if let Some(ref mut m) = mask {
-                    m.fill_path(&path, FillRule::Winding, false, Transform::identity());
-                    let tf = Transform::from_scale(1.0 / sx, 1.0 / sy);
-                    canvas.pixmap_mut().draw_pixmap(
-                        0,
-                        0,
-                        pm.as_ref().as_ref(),
-                        &PixmapPaint::default(),
-                        tf,
-                        Some(m),
-                    );
+        let cw = canvas.width();
+        let ch = canvas.height();
+        let mask_size_changed = self
+            .selection_mask
+            .as_ref()
+            .is_none_or(|m| m.width() != cw || m.height() != ch);
+        if mask_size_changed {
+            self.selection_mask = tiny_skia::Mask::new(cw, ch);
+        }
+        if let Some(mask) = self.selection_mask.as_mut() {
+            mask.data_mut().fill(0);
+            let stride = cw as usize;
+            let x0 = sel.x.max(0).min(cw as i32) as usize;
+            let x1 = sel.x.saturating_add(sel.w as i32).max(0).min(cw as i32) as usize;
+            let y0 = sel.y.max(0).min(ch as i32) as usize;
+            let y1 = sel.y.saturating_add(sel.h as i32).max(0).min(ch as i32) as usize;
+            if x0 < x1 && y0 < y1 {
+                for row in mask.data_mut()[y0 * stride..y1 * stride].chunks_exact_mut(stride) {
+                    row[x0..x1].fill(255);
                 }
             }
         }
+        let tf = Transform::from_scale(1.0 / sx, 1.0 / sy);
+        canvas.pixmap_mut().draw_pixmap(
+            0,
+            0,
+            pm.as_ref().as_ref(),
+            &PixmapPaint::default(),
+            tf,
+            self.selection_mask.as_ref(),
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -457,6 +469,26 @@ fn draw_pin_vector(canvas: &mut SurfaceCanvas, rect: UiRect, color: ColorRgba) {
 }
 
 impl LayerAppHandler for OverlayApp {
+    fn on_tick(&mut self) -> bool {
+        false
+    }
+
+    fn next_timer_timeout(&self) -> Option<Duration> {
+        self.copied_hex_until
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+    }
+
+    fn on_timer_ready(&mut self) -> bool {
+        if self
+            .copied_hex_until
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.copied_hex_until = None;
+            return true;
+        }
+        false
+    }
+
     fn frame(
         &mut self,
         canvas: &mut SurfaceCanvas,
@@ -509,8 +541,11 @@ impl LayerAppHandler for OverlayApp {
                 }
                 "c" | "C" if self.frozen.is_some() => {
                     let c = self.sample_frozen(px, py, w, h);
-                    let hex = format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b);
-                    crate::ocr::copy_text_to_clipboard(&hex);
+                    let hex = CycleArena::alloc_fmt(
+                        bump,
+                        format_args!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b),
+                    );
+                    crate::ocr::copy_text_to_clipboard(hex);
                     self.copied_hex_until = Some(Instant::now() + Duration::from_millis(1200));
                 }
                 _ => {}
@@ -991,13 +1026,20 @@ impl LayerAppHandler for OverlayApp {
 
         // Crosshair / selection rendering
         if self.tool == OverlayTool::Capture && self.mode == CaptureMode::Window && !over_ui {
-            if let Some(win) = self.window_under_cursor(px, py) {
-                self.draw_un_dimmed_rect(canvas, win.rect, w, h);
+            if let Some((win_rect, lbl)) = self.window_under_cursor(px, py).map(|win| {
+                let lbl = if win.title.is_empty() {
+                    CycleArena::alloc_fmt(bump, format_args!("{} × {}", win.rect.w, win.rect.h))
+                } else {
+                    CycleArena::alloc_fmt(bump, format_args!("{}", win.title.as_str()))
+                };
+                (win.rect, lbl)
+            }) {
+                self.draw_un_dimmed_rect(canvas, win_rect, w, h);
                 let wr = UiRect::new(
-                    win.rect.x as f32,
-                    win.rect.y as f32,
-                    win.rect.w as f32,
-                    win.rect.h as f32,
+                    win_rect.x as f32,
+                    win_rect.y as f32,
+                    win_rect.w as f32,
+                    win_rect.h as f32,
                 );
                 canvas.stroke_rect(
                     UiRect::new(wr.x - 1.5, wr.y - 1.5, wr.w + 3.0, wr.h + 3.0),
@@ -1005,11 +1047,6 @@ impl LayerAppHandler for OverlayApp {
                     ColorRgba::rgba(0, 0, 0, 180),
                 );
                 canvas.stroke_rect(wr, 2.0, ColorRgba::rgb(255, 255, 255));
-                let lbl = if win.title.is_empty() {
-                    CycleArena::alloc_fmt(bump, format_args!("{} × {}", win.rect.w, win.rect.h))
-                } else {
-                    CycleArena::alloc_fmt(bump, format_args!("{}", win.title.as_str()))
-                };
                 let bw = (lbl.len() as f32 * 6.8 + 20.0).clamp(96.0, 320.0);
                 let br = UiRect::new(
                     wr.x.clamp(4.0, (w - bw - 4.0).max(4.0)),
@@ -1368,7 +1405,7 @@ pub fn run_overlay(
         exclusive_zone: -1,
         keyboard_interactivity: KeyboardInteractivity::Exclusive,
         margin: (0, 0, 0, 0),
-        tick_interval: Duration::from_millis(250),
+        tick_interval: Duration::from_secs(60),
     };
     run_layer_app(cfg, app).map_err(|e| format!("Wayland overlay error: {e}"))?;
     let res = outcome.borrow().clone();
@@ -1565,5 +1602,62 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn overlay_idle_tick_does_not_redraw_and_timer_only_runs_for_copied_hex() {
+        let out = Rc::new(RefCell::new(OverlayOutcome::Cancelled));
+        let mut app = OverlayApp::new(
+            CaptureKind::Photo,
+            CaptureMode::Rectangle,
+            None,
+            Vec::new(),
+            out,
+        );
+        assert!(!app.on_tick());
+        assert!(app.next_timer_timeout().is_none());
+        app.copied_hex_until = Some(Instant::now() + Duration::from_millis(50));
+        assert!(app.next_timer_timeout().is_some());
+        app.copied_hex_until = Some(Instant::now() - Duration::from_millis(1));
+        assert!(app.on_timer_ready());
+        assert!(app.copied_hex_until.is_none());
+    }
+
+    #[test]
+    fn overlay_zero_arena_growth_over_100_frames_after_warmup() {
+        let mut pm = Pixmap::new(128, 128).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(20, 40, 60, 255));
+        let out = Rc::new(RefCell::new(OverlayOutcome::Cancelled));
+        let mut app = OverlayApp::new(
+            CaptureKind::Photo,
+            CaptureMode::Rectangle,
+            Some(Rc::new(pm)),
+            Vec::new(),
+            out,
+        );
+        app.inline_sel = Some(SelectionRect {
+            x: 20,
+            y: 20,
+            w: 80,
+            h: 60,
+        });
+        let mut canvas = SurfaceCanvas::new(800, 600).unwrap();
+        let mut text = TextEngine::new();
+        let input = InputState::new();
+        let theme = Theme::lxqt_dark();
+        let mut arena = CycleArena::new();
+
+        for _ in 0..5 {
+            arena.scope(|bump| {
+                assert!(app.frame(&mut canvas, &mut text, &input, &theme, bump));
+            });
+        }
+        let baseline = arena.allocated_bytes();
+        for _ in 0..100 {
+            arena.scope(|bump| {
+                assert!(app.frame(&mut canvas, &mut text, &input, &theme, bump));
+            });
+        }
+        assert_eq!(arena.allocated_bytes(), baseline);
     }
 }

@@ -271,16 +271,12 @@ impl Directory {
         ids
     }
 }
-fn shortcut_fields(path: &Path, is_dir: bool) -> (bool, InlineStr<64>, InlineStr<64>) {
+fn shortcut_fields(path: &Path, is_dir: bool) -> (bool, InlineStr<64>, core_ui::IconRef) {
     let is_symlink = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
     let is_desktop = !is_dir && path.extension().and_then(|e| e.to_str()) == Some("desktop");
     if is_desktop {
         if let Some(info) = core_ui::applications::desktop_file_info(path) {
-            return (
-                true,
-                info.name,
-                InlineStr::from_str_truncate(info.icon.as_str()),
-            );
+            return (true, info.name, info.icon);
         }
     }
     (is_symlink || is_desktop, InlineStr::new(), InlineStr::new())

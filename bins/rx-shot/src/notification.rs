@@ -21,6 +21,9 @@ struct CaptureNotification {
 }
 
 impl LayerAppHandler for CaptureNotification {
+    fn on_tick(&mut self) -> bool {
+        false
+    }
     fn next_timer_timeout(&self) -> Option<Duration> {
         Some(self.deadline.saturating_duration_since(Instant::now()))
     }

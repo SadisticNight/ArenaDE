@@ -5,8 +5,11 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use core_arena::InlineStr;
+
+use crate::savers::XorShift64;
 
 /// Color en formato `0xAARRGGBB` (compatible con `XRGB8888`/`ARGB8888` en Wayland y X11).
 pub const fn argb(a: u8, r: u8, g: u8, b: u8) -> u32 {
@@ -47,34 +50,9 @@ impl<'a> Framebuffer<'a> {
 /// Trait común para todos los salvapantallas animados en Rust puro.
 pub trait Screensaver {
     fn resize(&mut self, width: u32, height: u32);
-    fn render(&mut self, fb: &mut Framebuffer<'_>, dt_secs: f32);
-}
-
-/// PRNG determinista ligero (`xorshift64`) en Rust puro, sin dependencias externas.
-struct XorShift64(u64);
-
-impl XorShift64 {
-    fn new(seed: u64) -> Self {
-        Self(if seed == 0 {
-            0x9E37_79B9_7F4A_7C15
-        } else {
-            seed
-        })
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
-    }
-
-    /// Devuelve un flotante en `[0.0, 1.0)`.
-    fn next_f32(&mut self) -> f32 {
-        (self.next_u64() >> 40) as f32 / ((1u64 << 24) as f32)
-    }
+    fn advance(&mut self, dt_secs: f32) -> bool;
+    fn draw(&mut self, fb: &mut Framebuffer<'_>);
+    fn next_frame_delay(&self) -> Option<Duration>;
 }
 
 #[derive(Clone, Copy)]
@@ -130,19 +108,24 @@ impl Screensaver for Starfield {
         self.height = height.max(1);
     }
 
-    fn render(&mut self, fb: &mut Framebuffer<'_>, dt_secs: f32) {
-        fb.clear(self.background);
-        let half_w = self.width as f32 * 0.5;
-        let half_h = self.height as f32 * 0.5;
-        let scale = half_w.min(half_h);
+    fn advance(&mut self, dt_secs: f32) -> bool {
         let dt = dt_secs.clamp(0.0, 0.1);
-
         for star in &mut self.stars {
             star.z -= self.speed * dt;
             if star.z <= 0.02 {
                 *star = Self::spawn_star(&mut self.rng, false);
             }
+        }
+        true
+    }
 
+    fn draw(&mut self, fb: &mut Framebuffer<'_>) {
+        fb.clear(self.background);
+        let half_w = self.width as f32 * 0.5;
+        let half_h = self.height as f32 * 0.5;
+        let scale = half_w.min(half_h);
+
+        for star in &self.stars {
             let sx = (star.x / star.z) * scale + half_w;
             let sy = (star.y / star.z) * scale + half_h;
             let brightness = ((1.0 - star.z).clamp(0.0, 1.0) * 255.0) as u8;
@@ -156,6 +139,10 @@ impl Screensaver for Starfield {
                 fb.set_pixel(ix, iy + 1, color);
             }
         }
+    }
+
+    fn next_frame_delay(&self) -> Option<Duration> {
+        Some(Duration::from_millis(16))
     }
 }
 
@@ -204,9 +191,10 @@ impl BackgroundFrame {
         }
     }
 
-    fn draw(&self, fb: &mut Framebuffer<'_>) {
-        let width = fb.width as usize;
-        let height = fb.height as usize;
+    fn scale_into(&self, width: u32, height: u32, dst: &mut Vec<u32>) {
+        let width = width as usize;
+        let height = height as usize;
+        dst.resize(width * height, 0);
         if width == 0 || height == 0 {
             return;
         }
@@ -217,7 +205,7 @@ impl BackgroundFrame {
         };
         let left = (self.width - crop_w) / 2;
         let top = (self.height - crop_h) / 2;
-        for (y, row) in fb.pixels.chunks_exact_mut(width).take(height).enumerate() {
+        for (y, row) in dst.chunks_exact_mut(width).take(height).enumerate() {
             let src_y = top + y * crop_h / height;
             let src = &self.pixels[src_y * self.width + left..][..crop_w];
             if crop_w == width {
@@ -231,10 +219,21 @@ impl BackgroundFrame {
     }
 }
 
+const MAX_SCALED_BACKGROUNDS: usize = 4;
+
+struct ScaledBackground {
+    width: u32,
+    height: u32,
+    frame_idx: usize,
+    pixels: Vec<u32>,
+}
+
 struct LoopFrames {
     frames: Vec<BackgroundFrame>,
+    current_frame: usize,
     elapsed_ms: f64,
     base: u32,
+    scaled_cache: Vec<ScaledBackground>,
 }
 
 impl LoopFrames {
@@ -244,8 +243,10 @@ impl LoopFrames {
             .unwrap_or_default();
         Self {
             frames,
+            current_frame: 0,
             elapsed_ms: 0.0,
             base,
+            scaled_cache: Vec::new(),
         }
     }
 
@@ -275,8 +276,10 @@ impl LoopFrames {
         }
         (!frames.is_empty()).then_some(Self {
             frames,
+            current_frame: 0,
             elapsed_ms: 0.0,
             base,
+            scaled_cache: Vec::new(),
         })
     }
 }
@@ -284,17 +287,79 @@ impl LoopFrames {
 impl Screensaver for LoopFrames {
     fn resize(&mut self, _width: u32, _height: u32) {}
 
-    fn render(&mut self, fb: &mut Framebuffer<'_>, dt_secs: f32) {
+    fn advance(&mut self, dt_secs: f32) -> bool {
+        if self.frames.len() <= 1 {
+            return false;
+        }
         let Some(last) = self.frames.last() else {
-            fb.clear(self.base);
-            return;
+            return false;
         };
+        let prev = self.current_frame;
         self.elapsed_ms =
             (self.elapsed_ms + f64::from(dt_secs.max(0.0)) * 1000.0) % f64::from(last.end_ms);
-        let position = self
+        self.current_frame = self
             .frames
-            .partition_point(|frame| f64::from(frame.end_ms) <= self.elapsed_ms);
-        self.frames[position].draw(fb);
+            .partition_point(|frame| f64::from(frame.end_ms) <= self.elapsed_ms)
+            .min(self.frames.len() - 1);
+        self.current_frame != prev
+    }
+
+    fn draw(&mut self, fb: &mut Framebuffer<'_>) {
+        if self.frames.is_empty() {
+            fb.clear(self.base);
+            return;
+        }
+        let frame_idx = self.current_frame.min(self.frames.len() - 1);
+        let width = fb.width;
+        let height = fb.height;
+        if width == 0 || height == 0 {
+            return;
+        }
+        let needed = (width as usize) * (height as usize);
+        if fb.pixels.len() < needed {
+            return;
+        }
+
+        if let Some(pos) = self
+            .scaled_cache
+            .iter()
+            .position(|entry| entry.width == width && entry.height == height)
+        {
+            if self.scaled_cache[pos].frame_idx != frame_idx {
+                self.frames[frame_idx].scale_into(
+                    width,
+                    height,
+                    &mut self.scaled_cache[pos].pixels,
+                );
+                self.scaled_cache[pos].frame_idx = frame_idx;
+            }
+            fb.pixels[..needed].copy_from_slice(&self.scaled_cache[pos].pixels);
+            return;
+        }
+
+        if self.scaled_cache.len() >= MAX_SCALED_BACKGROUNDS {
+            self.scaled_cache.remove(0);
+        }
+        let mut pixels = Vec::new();
+        self.frames[frame_idx].scale_into(width, height, &mut pixels);
+        fb.pixels[..needed].copy_from_slice(&pixels);
+        self.scaled_cache.push(ScaledBackground {
+            width,
+            height,
+            frame_idx,
+            pixels,
+        });
+    }
+
+    fn next_frame_delay(&self) -> Option<Duration> {
+        if self.frames.len() <= 1 {
+            return None;
+        }
+        let current = self.frames.get(self.current_frame)?;
+        let remaining_ms = (f64::from(current.end_ms) - self.elapsed_ms)
+            .ceil()
+            .clamp(10.0, 60_000.0) as u64;
+        Some(Duration::from_millis(remaining_ms))
     }
 }
 
@@ -316,6 +381,7 @@ pub fn make_screensaver(
             Some(animation) => Box::new(animation),
             None => Box::new(Starfield::new(width, height, 320, base)),
         },
+        LockBackground::Matrix => Box::new(crate::savers::matrix::Matrix::new(width, height, base)),
         LockBackground::Stars => Box::new(Starfield::new(width, height, 320, base)),
     }
 }
@@ -529,6 +595,7 @@ pub struct LockState {
     pub username: String,
     pub password: InlineStr<128>,
     pub password_selected: bool,
+    pub authenticating: bool,
     pub error_msg: Option<&'static str>,
     pub unlocked: bool,
     pub show_prompt: bool,
@@ -543,6 +610,7 @@ impl LockState {
             username: username.into(),
             password: InlineStr::new(),
             password_selected: false,
+            authenticating: false,
             error_msg: None,
             unlocked: false,
             show_prompt: false,
@@ -590,7 +658,8 @@ mod tests {
         let mut buf = vec![0u32; 320 * 240];
         let mut saver = Starfield::new(320, 240, 250, 0xff05070e);
         let mut fb = Framebuffer::new(320, 240, &mut buf);
-        saver.render(&mut fb, 0.016);
+        assert!(saver.advance(0.016));
+        saver.draw(&mut fb);
         assert!(buf.iter().any(|&p| p != 0));
     }
 
@@ -602,5 +671,36 @@ mod tests {
         assert_eq!(state.password.len(), 2);
         state.wipe_password();
         assert!(state.password.is_empty());
+    }
+
+    #[test]
+    fn static_background_does_not_animate_and_caches_scaled_buffer() {
+        let mut lf = LoopFrames {
+            frames: vec![BackgroundFrame {
+                width: 2,
+                height: 2,
+                pixels: vec![0xFF112233, 0xFF445566, 0xFF778899, 0xFFAABBCC],
+                end_ms: 1,
+            }],
+            current_frame: 0,
+            elapsed_ms: 0.0,
+            base: 0xFF000000,
+            scaled_cache: Vec::new(),
+        };
+        assert!(!lf.advance(0.5));
+        assert!(lf.next_frame_delay().is_none());
+
+        let mut buf = vec![0u32; 4 * 4];
+        let mut fb = Framebuffer::new(4, 4, &mut buf);
+        lf.draw(&mut fb);
+        assert_eq!(lf.scaled_cache.len(), 1);
+        assert_eq!(buf[0], 0xFF112233);
+
+        // Second draw at same resolution hits cache without adding entries.
+        buf.fill(0);
+        let mut fb2 = Framebuffer::new(4, 4, &mut buf);
+        lf.draw(&mut fb2);
+        assert_eq!(lf.scaled_cache.len(), 1);
+        assert_eq!(buf[0], 0xFF112233);
     }
 }

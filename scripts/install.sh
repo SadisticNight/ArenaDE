@@ -317,6 +317,11 @@ done
 ln -fT "$BIN_DIR/arenade" "$BIN_DIR/rx-panel"
 ln -fT "$BIN_DIR/arenade" "$BIN_DIR/rx-shot"
 
+if ! "$BIN_DIR/rx-clip" --self-test >/dev/null; then
+    echo "Error: falló la autocomprobación de rx-clip ($BIN_DIR/rx-clip --self-test)." >&2
+    exit 1
+fi
+
 if [ "$REPAIR_APPEARANCE" -eq 1 ]; then
     python3 - "$CONFIG_FILE" "$CONFIG_BASE/labwc/rc.xml" <<'PYAPPEARANCE'
 from pathlib import Path
@@ -359,6 +364,32 @@ config.write_text(text)
 PYAPPEARANCE
 fi
 
+# Ensure rx-clip is never excluded or disabled when migrating or repairing config.toml.
+if [ -f "$CONFIG_FILE" ]; then
+    python3 - "$CONFIG_FILE" <<'PYCLIP'
+import pathlib, re, sys
+
+path = pathlib.Path(sys.argv[1])
+text = path.read_text()
+
+def ensure_rx_clip(match):
+    prefix, quote, raw_value = match.group(1), match.group(2), match.group(3)
+    modules = [item.strip() for item in raw_value.split(",") if item.strip()]
+    if "rx-clip" in modules:
+        return match.group(0)
+    modules.append("rx-clip")
+    return f"{prefix}{quote}{','.join(modules)}{quote}"
+
+updated = re.sub(
+    r'(?m)^([ \t]*session_modules[ \t]*=[ \t]*)(["\'])([^"\']*)\2',
+    ensure_rx_clip,
+    text,
+)
+if updated != text:
+    path.write_text(updated)
+PYCLIP
+fi
+
 # The same native migration runs at session startup: Firefox profiles (including
 # external profiles.ini paths) and Brave Preferences keep unrelated settings.
 # Brave profiles with SingletonLock are deferred until a login with Brave closed.
@@ -378,22 +409,47 @@ for name in rx-calc rx-settings rx-tasks arenade-cobre-recortes kali-nmap kali-z
     install -m644 "$APP_ICON_SOURCE/scalable/apps/$name.png" "$APP_ICON_DIR/256x256/apps/$name.png"
     install -m644 "$APP_ICON_SOURCE/32x32/apps/$name.png" "$APP_ICON_DIR/32x32/apps/$name.png"
 done
-# Preserve launch commands while using ArenaDE icons for known application launchers.
-python3 - "$APP_DIR" "$APP_ICON_DIR/256x256/apps" <<'PYICONS'
+# Preserve launch commands while using ArenaDE themed icons for known application launchers.
+python3 - "$APP_DIR" "$BACKUP_DIR/applications" <<'PYICONS'
 import os
 from pathlib import Path
 import re
 import sys
 
 applications = Path(sys.argv[1])
-icons = Path(sys.argv[2])
+backup_dir = Path(sys.argv[2])
+ALIASES = {
+    "chatgpt": "chatgpt",
+    "com.openai.chatgpt": "chatgpt",
+    "openai-chatgpt": "chatgpt",
+    "openai-codex-electron": "chatgpt",
+    "chatgpt-desktop": "chatgpt",
+    "antigravity": "antigravity",
+    "antigravity-app": "antigravity",
+    "com.google.antigravity": "antigravity",
+    "google-antigravity": "antigravity",
+}
+
+
+def resolve_canonical(stem: str):
+    norm = stem.strip().casefold()
+    if norm.endswith("-app") and len(norm) > 4:
+        norm = norm[:-4]
+    leaf = norm.rsplit(".", 1)[-1]
+    if leaf.endswith("-app") and len(leaf) > 4:
+        leaf = leaf[:-4]
+    return ALIASES.get(norm) or ALIASES.get(leaf)
+
+
 roots = [applications]
 roots.extend(Path(root) / "applications" for root in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":") if root)
 seen = set()
 for root in roots:
+    if not root.is_dir():
+        continue
     for source in sorted(root.glob("*.desktop")):
-        name = source.stem.casefold()
-        if name not in {"chatgpt", "antigravity"} or source.name in seen:
+        canonical = resolve_canonical(source.stem)
+        if not canonical or source.name in seen:
             continue
         seen.add(source.name)
         text = source.read_text()
@@ -403,18 +459,24 @@ for root in roots:
         for line in text.splitlines():
             if line.strip().startswith("["):
                 if section == "[Desktop Entry]" and not inserted:
-                    lines.append(f"Icon={icons / (name + '.png')}")
+                    lines.append(f"Icon={canonical}")
                     inserted = True
                 section = line.strip()
             if section == "[Desktop Entry]" and re.match(r"^Icon\s*=", line):
                 if not inserted:
-                    lines.append(f"Icon={icons / (name + '.png')}")
+                    lines.append(f"Icon={canonical}")
                     inserted = True
             else:
                 lines.append(line)
         if section == "[Desktop Entry]" and not inserted:
-            lines.append(f"Icon={icons / (name + '.png')}")
-        (applications / source.name).write_text("\n".join(lines) + "\n")
+            lines.append(f"Icon={canonical}")
+        target = applications / source.name
+        if target.is_file():
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            backup_file = backup_dir / source.name
+            if not backup_file.exists():
+                backup_file.write_text(text)
+        target.write_text("\n".join(lines) + "\n")
 PYICONS
 # Apply the host-side VirtualBox clipboard workaround, including desktop actions.
 python3 "$ROOT_DIR/scripts/install-virtualbox-launcher.py" "$APP_DIR" "$BACKUP_DIR/applications"
@@ -544,6 +606,16 @@ fi
 if command -v kbuildsycoca6 >/dev/null 2>&1; then
     kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
 fi
+
+case ":${XDG_CURRENT_DESKTOP:-}:" in
+    *:ArenaDE:*)
+        if command -v pkill >/dev/null 2>&1; then
+            if pkill -TERM -u "$(id -u)" -x rx-clip 2>/dev/null; then
+                echo "rx-clip reiniciado (SIGTERM) para aplicar el binario actualizado; rx-session lo relanzará automáticamente."
+            fi
+        fi
+        ;;
+esac
 
 if [ "$USER_ONLY" -eq 0 ]; then
     echo "=== [5/5] Registrando sesión Wayland en /usr/share/wayland-sessions/arenade.desktop ==="

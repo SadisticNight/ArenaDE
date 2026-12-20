@@ -32,7 +32,7 @@ pub(super) fn load(path: &Path) -> Vec<MenuEntrySlot> {
                 || name.len() > 64
                 || exec.len() > 128
                 || comment.len() > 64
-                || icon.len() > 64
+                || icon.len() > core_ui::ICON_REF_CAPACITY
                 || name.is_empty()
                 || exec.is_empty()
             {
@@ -108,5 +108,23 @@ mod tests {
         assert!(load(&path).is_empty());
         save(&path, &[]).unwrap();
         assert!(load(&path).is_empty());
+    }
+
+    #[test]
+    fn snapshot_preserves_long_absolute_icon_paths_over_80_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("apps-long-icon");
+        let long_icon = "/home/usuario_muy_largo_ubuntu/.local/share/icons/hicolor/256x256/apps/antigravity.png";
+        assert!(long_icon.len() > 80);
+        let entry = MenuEntrySlot {
+            path: InlineStr::from_str_truncate("/tmp/antigravity.desktop"),
+            name: InlineStr::from_str_truncate("Antigravity"),
+            exec: InlineStr::from_str_truncate("'antigravity'"),
+            comment: InlineStr::new(),
+            icon: core_ui::IconRef::from_str_truncate(long_icon),
+            category: AppCategory::Development,
+        };
+        save(&path, &[entry]).unwrap();
+        assert_eq!(load(&path), vec![entry]);
     }
 }

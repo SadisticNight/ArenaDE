@@ -172,14 +172,14 @@ pub fn desktop_exec(raw: &str, name: &str, icon: &str, path: Option<&Path>) -> O
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct DesktopFileInfo {
     pub name: core_arena::InlineStr<64>,
-    pub icon: core_arena::InlineStr<96>,
+    pub icon: crate::IconRef,
 }
 
 pub fn desktop_file_info(path: &Path) -> Option<DesktopFileInfo> {
     let raw = crate::security::read_text(path, crate::security::DESKTOP_LIMIT).ok()?;
     let mut main_section = false;
     let mut name = core_arena::InlineStr::<64>::new();
-    let mut icon = core_arena::InlineStr::<96>::new();
+    let mut icon = crate::IconRef::new();
     let mut has_exec = false;
     for line in raw.lines().map(str::trim) {
         if line.starts_with('[') && line.ends_with(']') {
@@ -191,7 +191,7 @@ pub fn desktop_file_info(path: &Path) -> Option<DesktopFileInfo> {
                         name = core_arena::InlineStr::from_str_truncate(value.trim());
                     }
                     "Icon" if icon.is_empty() => {
-                        icon = core_arena::InlineStr::from_str_truncate(value.trim());
+                        icon = crate::IconRef::from_str_truncate(value.trim());
                     }
                     "Exec" if !value.trim().is_empty() => has_exec = true,
                     "Hidden" if value.trim().eq_ignore_ascii_case("true") => return None,
@@ -205,7 +205,7 @@ pub fn desktop_file_info(path: &Path) -> Option<DesktopFileInfo> {
         return None;
     }
     if icon.is_empty() {
-        icon = core_arena::InlineStr::from_str_truncate("application-x-executable");
+        icon = crate::IconRef::from_str_truncate("application-x-executable");
     }
     Some(DesktopFileInfo { name, icon })
 }
@@ -298,6 +298,17 @@ mod tests {
         )
         .unwrap();
         assert!(desktop_file_info(&link_path).is_none());
+
+        let long_icon = "/home/usuario_muy_largo_ubuntu/.local/share/icons/hicolor/256x256/apps/antigravity.png";
+        assert!(long_icon.len() > 96);
+        let long_path = dir.join("antigravity.desktop");
+        std::fs::write(
+            &long_path,
+            format!("[Desktop Entry]\nType=Application\nName=Antigravity\nExec=antigravity\nIcon={long_icon}\n"),
+        )
+        .unwrap();
+        let long_info = desktop_file_info(&long_path).unwrap();
+        assert_eq!(long_info.icon.as_str(), long_icon);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

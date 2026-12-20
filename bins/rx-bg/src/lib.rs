@@ -22,7 +22,7 @@ use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 struct DesktopIconSlot {
     label: InlineStr<32>,
     cmd: InlineStr<128>,
-    icon: InlineStr<96>,
+    icon: core_ui::IconRef,
     file_path: InlineStr<128>,
     is_path_open: bool,
     is_shortcut: bool,
@@ -441,7 +441,7 @@ fn parse_desktop_shortcut_file(path: &Path) -> Option<DesktopIconSlot> {
     let mut in_main = false;
     let mut name = InlineStr::<32>::new();
     let mut exec = InlineStr::<128>::new();
-    let mut icon = InlineStr::<96>::from_str_truncate("application-x-executable");
+    let mut icon = core_ui::IconRef::from_str_truncate("application-x-executable");
     for line in raw.lines() {
         let t = line.trim();
         if t.starts_with('[') && t.ends_with(']') {

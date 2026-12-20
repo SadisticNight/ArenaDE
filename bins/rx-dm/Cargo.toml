@@ -10,7 +10,6 @@ core-ui.workspace = true
 tiny-skia.workspace = true
 png.workspace = true
 image.workspace = true
-cosmic-text.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
 x11rb.workspace = true

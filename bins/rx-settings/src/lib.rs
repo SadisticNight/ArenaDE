@@ -4,6 +4,7 @@
 //! with Hub grid + icon Sidebar, native widgets (Slider, Checkbox, Dropdown), and live Wayland sync.
 
 mod backends;
+mod background;
 mod context_menu;
 mod shortcut_runtime;
 
@@ -23,12 +24,8 @@ use shortcut_runtime::{ApplySnapshot, ApplyWorker, ShortcutEdit, ShortcutRows};
 use zbus::blocking::{Connection, Proxy};
 
 use backends::{
-    default_shortcuts, delete_xdg_autostart_item, load_backlights, load_cursor_themes,
-    load_font_families, load_gtk_themes, load_icon_themes, load_installed_desktop_apps_info,
-    load_mime_associations, load_shortcuts, load_system_locales, load_touchpad_devices,
-    load_user_dirs, load_xdg_autostart, load_xkb_layouts, read_connected_outputs,
-    save_xdg_autostart_item, set_backlight_device_pct, DesktopAppInfo, MimeAssocItem, ShortcutItem,
-    UserDirsConfig, XdgAutostartItem,
+    default_shortcuts, load_backlights, set_backlight_device_pct, DesktopAppInfo, MimeAssocItem,
+    ShortcutItem, UserDirsConfig, XdgAutostartItem,
 };
 
 const WIN_W: u32 = 1040;
@@ -72,7 +69,7 @@ impl SettingsCategory {
             Self::Display => "Monitor",
             Self::Brightness => "Brillo",
             Self::Notify => "Notificaciones",
-            Self::Shortcuts => "Atajos Globales",
+            Self::Shortcuts => "Teclas de acceso rápido",
             Self::Power => "Energía",
             Self::Session => "Sesión y Arranque",
             Self::Associations => "Asociaciones de Archivos",
@@ -88,7 +85,7 @@ impl SettingsCategory {
             Self::Display => "Monitor",
             Self::Brightness => "Brillo",
             Self::Notify => "Avisos",
-            Self::Shortcuts => "Atajos",
+            Self::Shortcuts => "Teclas rápidas",
             Self::Power => "Energía",
             Self::Session => "Sesión",
             Self::Associations => "Archivos",
@@ -104,7 +101,7 @@ impl SettingsCategory {
             Self::Display => "Salidas y monitores (rx-display)",
             Self::Brightness => "Ajuste de retroiluminación y brillo",
             Self::Notify => "Posición, duración y No Molestar",
-            Self::Shortcuts => "Atajos globales (KWin + labwc)",
+            Self::Shortcuts => "Atajos de teclado y comandos globales (labwc + KWin)",
             Self::Power => "Suspensión y gestión de energía",
             Self::Session => "Apps por defecto y autoarranque",
             Self::Associations => "Tipos MIME y apps por defecto",
@@ -132,12 +129,37 @@ impl SettingsCategory {
         let idx = Self::ALL.iter().position(|&c| c == self).unwrap_or(0);
         Self::ALL[(idx + 1) % Self::ALL.len()]
     }
+
+    fn search_keywords(self) -> &'static str {
+        match self {
+            Self::Appearance => "tema colores fuente iconos fondo wallpaper material",
+            Self::Panel => "barra tareas plugins reloj bandeja",
+            Self::Input => "teclado raton mouse touchpad puntero",
+            Self::Display => "pantalla resolucion monitor hdmi",
+            Self::Brightness => "luz pantalla backlight",
+            Self::Notify => "avisos alertas no molestar",
+            Self::Shortcuts => {
+                "shortcut shortcuts shortcut keys teclas de acceso rapido atajos teclado combinaciones keybind globalkeys"
+            }
+            Self::Power => "bateria suspension apagado tapa",
+            Self::Session => "inicio arranque autostart",
+            Self::Associations => "mime programas abrir con predeterminados",
+            Self::Locale => "idioma region formato lenguaje",
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum ViewMode {
     Hub,
     Category(SettingsCategory),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ShortcutEditorMode {
+    List,
+    Add,
+    Edit(usize),
 }
 
 #[derive(Copy, Clone)]
@@ -224,7 +246,7 @@ const NOTIFY_POS_OPTIONS: [&str; 6] = [
 const QT_PLATFORM_OPTIONS: [&str; 4] = ["qt6ct:qt5ct", "qt5ct", "qt6ct", "kde"];
 const FONT_HINTING_OPTIONS: [&str; 4] = ["none", "slight", "medium", "full"];
 const WALLPAPER_MODE_OPTIONS: [&str; 4] = ["zoom", "fit", "stretch", "center"];
-const APPEARANCE_TABS: [&str; 11] = [
+const APPEARANCE_TABS: [&str; 12] = [
     "Paleta de colores",
     "Estilo GTK/Qt",
     "Tema de iconos",
@@ -236,8 +258,9 @@ const APPEARANCE_TABS: [&str; 11] = [
     "Bloqueador",
     "Menú de aplicaciones",
     "Menú contextual",
+    "Navegadores",
 ];
-const APPEARANCE_ORDER: [usize; 11] = [0, 2, 6, 3, 5, 1, 9, 10, 4, 8, 7];
+const APPEARANCE_ORDER: [usize; 12] = [0, 2, 6, 3, 5, 1, 9, 10, 4, 8, 7, 11];
 #[derive(Clone, Copy)]
 enum ImagePickerTarget {
     Desktop,
@@ -348,13 +371,25 @@ fn apply_preset_to_config(cfg: &mut ArenaConfig, preset: &PalettePreset) {
     cfg.wallpaper_bottom = preset.wallpaper_bottom;
 }
 
+fn fold_search_char(c: char) -> char {
+    match c {
+        'á' | 'Á' | 'à' | 'À' => 'a',
+        'é' | 'É' | 'è' | 'È' => 'e',
+        'í' | 'Í' | 'ì' | 'Ì' => 'i',
+        'ó' | 'Ó' | 'ò' | 'Ò' => 'o',
+        'ú' | 'Ú' | 'ü' | 'Ü' | 'ù' | 'Ù' => 'u',
+        'ñ' | 'Ñ' => 'n',
+        _ => c.to_lowercase().next().unwrap_or(c),
+    }
+}
+
 fn settings_search_matches(label: &str, query: &str) -> bool {
     query.is_empty()
         || label.char_indices().any(|(offset, _)| {
-            let mut remaining = label[offset..].chars().flat_map(char::to_lowercase);
+            let mut remaining = label[offset..].chars().map(fold_search_char);
             query
                 .chars()
-                .flat_map(char::to_lowercase)
+                .map(fold_search_char)
                 .all(|c| remaining.next() == Some(c))
         })
 }
@@ -591,7 +626,16 @@ struct SettingsApp {
     material_radius_drag: bool,
     material_wallpaper: InlineStr<128>,
     material_gradient: (ColorRgba, ColorRgba),
-    cached_wallpaper_path: InlineStr<128>,
+    preview_key: Option<background::PreviewKey>,
+    preview_worker: Option<background::Worker<ArenaConfig, background::Preview>>,
+    backlight_pending: Option<(InlineStr<64>, u32)>,
+    backlight_worker: Option<background::BacklightWorker>,
+    backlight_generation: u64,
+    backlight_busy: bool,
+    autostart_pending: Option<background::AutostartEdit>,
+    autostart_busy: bool,
+    autostart_worker:
+        Option<background::Worker<background::AutostartEdit, background::AutostartResult>>,
     cached_wallpaper_colors: Option<core_ui::gtk_theme::WallpaperColors>,
     user_display_name: InlineStr<64>,
     color_input: InlineStr<16>,
@@ -641,6 +685,8 @@ struct SettingsApp {
     waker: Option<core_ui::WakeHandle>,
     shortcut_selected: usize,
     shortcut_scroll: ListScrollState,
+    shortcut_editor: ShortcutEditorMode,
+    shortcut_last_click: Option<(std::time::Instant, usize)>,
     sc_combo_input: InlineStr<40>,
     sc_comment_input: InlineStr<64>,
     sc_cmd_input: InlineStr<96>,
@@ -649,18 +695,23 @@ struct SettingsApp {
     capturing_shortcut: bool,
     // Panel plugins reorder & quicklaunch
     panel_output_input: InlineStr<64>,
-    panel_menu_icon_input: InlineStr<128>,
+    panel_menu_icon_input: core_ui::IconRef,
     panel_plugin_selected: usize,
     panel_plugin_scroll: ListScrollState,
     ql_selected: usize,
     ql_scroll: ListScrollState,
     ql_label_input: InlineStr<48>,
     ql_cmd_input: InlineStr<96>,
-    ql_icon_input: InlineStr<64>,
+    ql_icon_input: core_ui::IconRef,
     // MIME associations & installed .desktop apps
     mime_rows: Vec<MimeAssocItem>,
     mime_selected: usize,
     mime_list_pos: usize,
+    mime_indices: Vec<usize>,
+    mime_cached_filter: InlineStr<48>,
+    mime_cached_len: usize,
+    mime_pending_add: Option<InlineStr<64>>,
+    mime_pending_delete: Option<usize>,
     mime_scroll: ListScrollState,
     mime_filter_input: InlineStr<48>,
     new_mime_input: InlineStr<64>,
@@ -670,6 +721,8 @@ struct SettingsApp {
     desktop_app_scroll: ListScrollState,
     system_locales: Vec<InlineStr<64>>,
     image_picker_target: ImagePickerTarget,
+    image_picker_pending: Option<ImagePickerTarget>,
+    menu_icon_picker_pending: bool,
     wallpaper_picker_rx: Option<std::sync::mpsc::Receiver<String>>,
     menu_icon_picker_rx: Option<std::sync::mpsc::Receiver<String>>,
     // Sliders & Dropdowns state
@@ -704,6 +757,11 @@ struct SettingsApp {
     focus_field: usize,
     status: InlineStr<80>,
     live_system: bool,
+    discovery_pending: bool,
+    discovery_busy: bool,
+    discovery_worker: Option<background::Worker<(), background::Discovery>>,
+    backlight_refresh_pending: bool,
+    backlight_refresh_worker: Option<background::BacklightReadWorker>,
 }
 
 const WIN11_SWATCHES: [ColorRgba; 24] = [
@@ -851,70 +909,45 @@ impl SettingsApp {
         let user_display_name = InlineStr::from_str_truncate(
             &std::env::var("USER").unwrap_or_else(|_| "Usuario".to_string()),
         );
-        let cached_wallpaper_colors = (!cfg.wallpaper_png.is_empty())
-            .then(|| {
-                core_ui::gtk_theme::extract_wallpaper_colors(Path::new(cfg.wallpaper_png.as_str()))
-            })
-            .flatten()
-            .or_else(|| {
-                Some(core_ui::gtk_theme::WallpaperColors::from_gradient(
-                    cfg.wallpaper_top,
-                    cfg.wallpaper_bottom,
-                ))
-            });
+        // Show the gradient immediately; image decoding is done by the preview worker.
+        let cached_wallpaper_colors = Some(core_ui::gtk_theme::WallpaperColors::from_gradient(
+            cfg.wallpaper_top,
+            cfg.wallpaper_bottom,
+        ));
         let material = core_ui::materials::PreparedMaterial::cached(&cfg).map(std::sync::Arc::new);
         let prepared_material = cfg.window_material;
         let material_wallpaper = cfg.wallpaper_png;
         let material_gradient = (cfg.wallpaper_top, cfg.wallpaper_bottom);
-        let cached_wallpaper_path = cfg.wallpaper_png;
 
-        let (gtk_themes, icon_themes, cursor_themes, font_families, xkb_layouts, touchpad_devices) =
-            if live_system {
-                (
-                    load_gtk_themes(),
-                    load_icon_themes(),
-                    load_cursor_themes(),
-                    load_font_families(),
-                    load_xkb_layouts(),
-                    load_touchpad_devices(),
-                )
-            } else {
-                (
-                    vec![
-                        InlineStr::from_str_truncate("Adwaita:dark"),
-                        InlineStr::from_str_truncate("Adwaita"),
-                    ],
-                    vec![
-                        InlineStr::from_str_truncate("Adwaita"),
-                        InlineStr::from_str_truncate("breeze-dark"),
-                    ],
-                    vec![
-                        InlineStr::from_str_truncate("Adwaita"),
-                        InlineStr::from_str_truncate("breeze_cursors"),
-                    ],
-                    vec![
-                        InlineStr::from_str_truncate("Hack Nerd Font"),
-                        InlineStr::from_str_truncate("JetBrainsMono Nerd Font"),
-                        InlineStr::from_str_truncate("Noto Sans"),
-                    ],
-                    vec![
-                        InlineStr::from_str_truncate("us"),
-                        InlineStr::from_str_truncate("es"),
-                        InlineStr::from_str_truncate("latam"),
-                    ],
-                    vec![InlineStr::from_str_truncate("Predeterminado (todos)")],
-                )
-            };
+        let (gtk_themes, icon_themes, cursor_themes, font_families, xkb_layouts, touchpad_devices) = {
+            (
+                vec![
+                    InlineStr::from_str_truncate("Adwaita:dark"),
+                    InlineStr::from_str_truncate("Adwaita"),
+                ],
+                vec![
+                    InlineStr::from_str_truncate("Adwaita"),
+                    InlineStr::from_str_truncate("breeze-dark"),
+                ],
+                vec![
+                    InlineStr::from_str_truncate("Adwaita"),
+                    InlineStr::from_str_truncate("breeze_cursors"),
+                ],
+                vec![
+                    InlineStr::from_str_truncate("Hack Nerd Font"),
+                    InlineStr::from_str_truncate("JetBrainsMono Nerd Font"),
+                    InlineStr::from_str_truncate("Noto Sans"),
+                ],
+                vec![
+                    InlineStr::from_str_truncate("us"),
+                    InlineStr::from_str_truncate("es"),
+                    InlineStr::from_str_truncate("latam"),
+                ],
+                vec![InlineStr::from_str_truncate("Predeterminado (todos)")],
+            )
+        };
 
-        let (backlight_devices, backlight_pct, has_backlight) = if live_system {
-            let devs = load_backlights();
-            if let Some((_, pct)) = devs.first() {
-                let first_pct = *pct as f32;
-                (devs.into_iter().map(|(d, _)| d).collect(), first_pct, true)
-            } else {
-                (vec![InlineStr::from_str_truncate("N/A")], 80.0, false)
-            }
-        } else {
+        let (backlight_devices, backlight_pct, has_backlight) = {
             (
                 vec![
                     InlineStr::from_str_truncate("intel_backlight"),
@@ -925,31 +958,13 @@ impl SettingsApp {
             )
         };
 
-        let outputs_summary = if live_system {
-            read_connected_outputs()
-        } else {
-            InlineStr::from_str_truncate("eDP-1")
-        };
+        let outputs_summary = { InlineStr::from_str_truncate("eDP-1") };
 
-        let shortcuts = if live_system {
-            load_shortcuts()
-        } else {
-            Vec::new()
-        };
-        let xdg_autostart = if live_system {
-            load_xdg_autostart()
-        } else {
-            Vec::new()
-        };
-        let user_dirs = if live_system {
-            load_user_dirs()
-        } else {
-            UserDirsConfig::default()
-        };
+        let shortcuts = { Vec::new() };
+        let xdg_autostart = { Vec::new() };
+        let user_dirs = { UserDirsConfig::default() };
 
-        let mime_rows = if live_system {
-            load_mime_associations()
-        } else {
+        let mime_rows: Vec<MimeAssocItem> = {
             backends::DEFAULT_MIMES
                 .iter()
                 .map(|(m, l, a)| MimeAssocItem {
@@ -961,9 +976,7 @@ impl SettingsApp {
                 .collect()
         };
 
-        let desktop_apps = if live_system {
-            load_installed_desktop_apps_info()
-        } else {
+        let desktop_apps = {
             vec![
                 DesktopAppInfo {
                     desktop_id: InlineStr::from_str_truncate("firefox.desktop"),
@@ -977,9 +990,7 @@ impl SettingsApp {
                 },
             ]
         };
-        let system_locales = if live_system {
-            load_system_locales()
-        } else {
+        let system_locales = {
             vec![
                 InlineStr::from_str_truncate("(Sistema)"),
                 InlineStr::from_str_truncate("es_ES.UTF-8"),
@@ -987,6 +998,13 @@ impl SettingsApp {
             ]
         };
 
+        let mime_indices = (0..mime_rows.len()).collect();
+        let mime_cached_len = mime_rows.len();
+        let preview_key = if live_system || !cfg.wallpaper_png.is_empty() {
+            None
+        } else {
+            Some(background::PreviewKey::of(&cfg))
+        };
         let mut app = Self {
             cfg,
             view,
@@ -1027,7 +1045,15 @@ impl SettingsApp {
             material_canvas_dirty: true,
             material_opacity_drag: false,
             material_radius_drag: false,
-            cached_wallpaper_path,
+            preview_key,
+            preview_worker: None,
+            backlight_pending: None,
+            backlight_worker: None,
+            backlight_generation: 0,
+            backlight_busy: false,
+            autostart_pending: None,
+            autostart_busy: false,
+            autostart_worker: None,
             cached_wallpaper_colors,
             user_display_name,
             color_input,
@@ -1074,6 +1100,8 @@ impl SettingsApp {
             waker: None,
             shortcut_selected: 0,
             shortcut_scroll: ListScrollState::default(),
+            shortcut_editor: ShortcutEditorMode::List,
+            shortcut_last_click: None,
             sc_combo_input: InlineStr::new(),
             sc_comment_input: InlineStr::new(),
             sc_cmd_input: InlineStr::new(),
@@ -1092,6 +1120,11 @@ impl SettingsApp {
             mime_rows,
             mime_selected: 0,
             mime_list_pos: 0,
+            mime_indices,
+            mime_cached_filter: InlineStr::new(),
+            mime_cached_len,
+            mime_pending_add: None,
+            mime_pending_delete: None,
             mime_scroll: ListScrollState::default(),
             mime_filter_input: InlineStr::new(),
             new_mime_input: InlineStr::new(),
@@ -1101,6 +1134,8 @@ impl SettingsApp {
             desktop_app_scroll: ListScrollState::default(),
             system_locales,
             image_picker_target: ImagePickerTarget::Desktop,
+            image_picker_pending: None,
+            menu_icon_picker_pending: false,
             wallpaper_picker_rx: None,
             menu_icon_picker_rx: None,
             drag_font: false,
@@ -1136,39 +1171,309 @@ impl SettingsApp {
                 "Listo — configura cualquier módulo y aplica en vivo",
             ),
             live_system,
+            discovery_pending: live_system,
+            discovery_busy: live_system,
+            discovery_worker: None,
+            backlight_refresh_pending: false,
+            backlight_refresh_worker: None,
         };
         app.sync_shortcut_inputs();
         app.sync_mime_input();
         app
     }
 
-    fn refresh_wallpaper_colors_if_needed(&mut self) {
-        if self.cached_wallpaper_path != self.cfg.wallpaper_png {
-            self.cached_wallpaper_path = self.cfg.wallpaper_png;
-            self.cached_wallpaper_colors = (!self.cfg.wallpaper_png.is_empty())
-                .then(|| {
-                    core_ui::gtk_theme::extract_wallpaper_colors(Path::new(
-                        self.cfg.wallpaper_png.as_str(),
-                    ))
-                })
-                .flatten()
-                .or_else(|| {
-                    Some(core_ui::gtk_theme::WallpaperColors::from_gradient(
-                        self.cfg.wallpaper_top,
-                        self.cfg.wallpaper_bottom,
-                    ))
-                });
+    fn install_discovery(&mut self, data: background::Discovery) {
+        self.gtk_themes = data.gtk_themes;
+        self.icon_themes = data.icon_themes;
+        self.cursor_themes = data.cursor_themes;
+        self.font_families = data.font_families;
+        self.xkb_layouts = data.xkb_layouts;
+        self.touchpad_devices = data.touchpad_devices;
+        self.has_backlight = !data.backlights.is_empty();
+        self.backlight_pct = data.backlights.first().map_or(80.0, |(_, pct)| *pct as f32);
+        self.backlight_devices = data
+            .backlights
+            .into_iter()
+            .map(|(device, _)| device)
+            .collect();
+        self.outputs_summary = data.outputs;
+        self.shortcuts = data.shortcuts;
+        self.xdg_autostart = data.autostart;
+        self.user_dirs = data.user_dirs;
+        self.mime_rows = data.mime_rows;
+        self.desktop_apps = data.desktop_apps;
+        self.system_locales = data.locales;
+        self.discovery_busy = false;
+        self.sync_shortcut_inputs();
+        self.sync_mime_input();
+        self.mime_cached_len = usize::MAX;
+    }
+
+    fn poll_settings_workers(&mut self) -> bool {
+        let mut changed = false;
+        if std::mem::take(&mut self.discovery_pending) {
+            self.discovery_worker = background::Worker::start(
+                "settings-discovery",
+                self.waker.clone(),
+                background::Discovery::load,
+            )
+            .ok();
+            if let Some(worker) = &self.discovery_worker {
+                worker.submit(());
+            } else {
+                self.status =
+                    InlineStr::from_str_truncate("No se pudieron cargar los catálogos del sistema");
+            }
+            changed = true;
         }
+        if let Some(data) = self
+            .discovery_worker
+            .as_ref()
+            .and_then(background::Worker::take_result)
+        {
+            self.install_discovery(data);
+            changed = true;
+        }
+        if std::mem::take(&mut self.backlight_refresh_pending) {
+            if self.backlight_refresh_worker.is_none() {
+                self.backlight_refresh_worker = background::Worker::start(
+                    "settings-backlight-read",
+                    self.waker.clone(),
+                    |generation| (generation, load_backlights()),
+                )
+                .ok();
+            }
+            if let Some(worker) = &self.backlight_refresh_worker {
+                worker.submit(self.backlight_generation);
+            }
+        }
+        if let Some((generation, devices)) = self
+            .backlight_refresh_worker
+            .as_ref()
+            .and_then(background::Worker::take_result)
+        {
+            if generation == self.backlight_generation
+                && !self.drag_backlight
+                && !self.backlight_busy
+                && self.backlight_pending.is_none()
+            {
+                if let Some(selected) = self.backlight_devices.get(self.backlight_selected) {
+                    if let Some((_, pct)) = devices.iter().find(|(device, _)| device == selected) {
+                        self.backlight_pct = *pct as f32;
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        let mut mime_changed = false;
+        if let Some(index) = self.mime_pending_delete.take() {
+            if index < self.mime_rows.len() {
+                self.mime_rows.remove(index);
+                self.mime_selected = self
+                    .mime_selected
+                    .min(self.mime_rows.len().saturating_sub(1));
+                self.sync_mime_input();
+                mime_changed = true;
+            }
+        }
+        if let Some(mime) = self.mime_pending_add.take() {
+            if !self.mime_rows.iter().any(|row| row.mime == mime) {
+                self.mime_rows.insert(
+                    0,
+                    MimeAssocItem {
+                        mime,
+                        label: mime,
+                        desktop_app: InlineStr::new(),
+                        added_apps: InlineStr::new(),
+                    },
+                );
+                self.mime_selected = 0;
+                self.new_mime_input.clear();
+                self.sync_mime_input();
+                mime_changed = true;
+            }
+        }
+        if mime_changed
+            || self.mime_cached_filter != self.mime_filter_input
+            || self.mime_cached_len != self.mime_rows.len()
+        {
+            let query = self.mime_filter_input.as_str().trim();
+            self.mime_indices.clear();
+            self.mime_indices
+                .extend(
+                    self.mime_rows
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, row)| {
+                            (query.is_empty()
+                                || row.mime.as_str().contains(query)
+                                || row.label.as_str().contains(query))
+                            .then_some(index)
+                        }),
+                );
+            self.mime_cached_filter = self.mime_filter_input;
+            self.mime_cached_len = self.mime_rows.len();
+            self.mime_list_pos = self
+                .mime_indices
+                .iter()
+                .position(|&index| index == self.mime_selected)
+                .unwrap_or(0);
+            self.mime_scroll.reset();
+            changed = true;
+        }
+        if let Some(target) = self.image_picker_pending.take() {
+            self.start_image_picker(target);
+            changed = true;
+        }
+        if std::mem::take(&mut self.menu_icon_picker_pending) {
+            self.start_menu_icon_picker();
+            changed = true;
+        }
+        let picker_pending = (
+            self.wallpaper_picker_rx.is_some(),
+            self.menu_icon_picker_rx.is_some(),
+        );
+        self.poll_wallpaper_picker();
+        self.poll_menu_icon_picker();
+        changed |= picker_pending
+            != (
+                self.wallpaper_picker_rx.is_some(),
+                self.menu_icon_picker_rx.is_some(),
+            );
+
+        let key = background::PreviewKey::of(&self.cfg);
+        if !self.material_radius_drag && self.preview_key != Some(key) {
+            self.preview_key = Some(key);
+            if self.preview_worker.is_none() {
+                let mut builder = background::PreviewBuilder::default();
+                self.preview_worker =
+                    background::Worker::start("settings-preview", self.waker.clone(), move |cfg| {
+                        builder.prepare(cfg)
+                    })
+                    .ok();
+            }
+            if let Some(worker) = &self.preview_worker {
+                worker.submit(self.cfg.clone());
+            } else {
+                self.status = InlineStr::from_str_truncate("No se pudo preparar la vista previa");
+            }
+        }
+        if let Some(preview) = self
+            .preview_worker
+            .as_ref()
+            .and_then(background::Worker::take_result)
+        {
+            if preview.key == key {
+                self.material = preview.material;
+                self.cached_wallpaper_colors = Some(preview.colors);
+                self.refresh_wallpaper_colors_if_needed();
+                self.color_input = ArenaConfig::format_hex_color(self.cfg.theme.accent);
+                self.material_canvas_dirty = true;
+                changed = true;
+            }
+        }
+        if self.material_dirty && !self.material_radius_drag {
+            self.prepared_material = self.cfg.window_material;
+            self.material_wallpaper = self.cfg.wallpaper_png;
+            self.material_gradient = (self.cfg.wallpaper_top, self.cfg.wallpaper_bottom);
+            self.material_canvas_dirty = true;
+            self.material_dirty = false;
+            changed = true;
+        }
+        if let Some((device, pct)) = self.backlight_pending.take() {
+            if self.backlight_worker.is_none() {
+                self.backlight_worker = background::Worker::start(
+                    "settings-backlight",
+                    self.waker.clone(),
+                    |(generation, device, pct): (u64, InlineStr<64>, u32)| {
+                        (generation, set_backlight_device_pct(device.as_str(), pct))
+                    },
+                )
+                .ok();
+            }
+            self.backlight_generation = self.backlight_generation.wrapping_add(1);
+            self.backlight_busy = self.backlight_worker.is_some();
+            if let Some(worker) = &self.backlight_worker {
+                worker.submit((self.backlight_generation, device, pct));
+            } else {
+                self.status =
+                    InlineStr::from_str_truncate("No se pudo iniciar el ajuste de brillo");
+            }
+            changed = true;
+        }
+        if let Some((generation, ok)) = self
+            .backlight_worker
+            .as_ref()
+            .and_then(background::Worker::take_result)
+        {
+            if generation == self.backlight_generation {
+                self.backlight_busy = false;
+                if ok {
+                    self.status =
+                        InlineStr::from_str_truncate("Nivel de brillo aplicado al hardware");
+                } else {
+                    self.close_after_apply = false;
+                    self.status = InlineStr::from_str_truncate("No se pudo ajustar el brillo");
+                }
+                changed = true;
+            }
+        }
+        if !self.live_system {
+            if let Some(edit) = self.autostart_pending.take() {
+                match edit {
+                    background::AutostartEdit::Save(item) => self.xdg_autostart.push(item),
+                    background::AutostartEdit::Delete(_) => {}
+                }
+                changed = true;
+            }
+        }
+        if let Some(edit) = self.autostart_pending.take() {
+            if self.autostart_worker.is_none() {
+                self.autostart_worker = background::Worker::start(
+                    "settings-autostart",
+                    self.waker.clone(),
+                    background::edit_autostart,
+                )
+                .ok();
+            }
+            self.autostart_busy = self.autostart_worker.is_some();
+            if let Some(worker) = &self.autostart_worker {
+                worker.submit(edit);
+            } else {
+                self.close_after_apply = false;
+                self.status = InlineStr::from_str_truncate("No se pudo iniciar el guardado");
+            }
+            changed = true;
+        }
+        if let Some(result) = self
+            .autostart_worker
+            .as_ref()
+            .and_then(background::Worker::take_result)
+        {
+            self.autostart_busy = false;
+            match result {
+                Ok(rows) => {
+                    self.xdg_autostart = rows;
+                    self.xdg_autostart_selected = self
+                        .xdg_autostart_selected
+                        .min(self.xdg_autostart.len().saturating_sub(1));
+                    self.status = InlineStr::from_str_truncate("Autoarranque actualizado");
+                }
+                Err(message) => {
+                    self.close_after_apply = false;
+                    self.status = InlineStr::from_str_truncate(message);
+                }
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    fn refresh_wallpaper_colors_if_needed(&mut self) {
         if self.cfg.auto_accent_from_wallpaper {
             if let Some(wp) = self.cached_wallpaper_colors {
-                if matches!(self.cfg.window_material.kind.as_str(), "mica" | "acrylic") {
-                    core_ui::gtk_theme::apply_mica_to_theme(&mut self.cfg.theme, wp.mica_tint);
-                }
-                let adapted =
-                    core_ui::gtk_theme::adapt_accent_for_mode(wp.accent, self.cfg.theme.is_dark);
-                self.cfg.theme.accent = adapted;
-                self.cfg.theme.border_focus = adapted;
-                self.cfg.theme.text_on_accent = core_ui::gtk_theme::contrast_fg(adapted);
+                background::apply_accent(&mut self.cfg, wp);
             }
         }
     }
@@ -1216,6 +1521,73 @@ impl SettingsApp {
         })
     }
 
+    fn commit_shortcut_draft(&mut self) -> bool {
+        if self.sc_combo_input.is_empty() || self.sc_cmd_input.is_empty() {
+            self.status =
+                InlineStr::from_str_truncate("Indica una tecla de acceso rápido y un comando");
+            return false;
+        }
+        let ignore_idx = match self.shortcut_editor {
+            ShortcutEditorMode::Edit(idx) => Some(idx),
+            ShortcutEditorMode::Add => None,
+            ShortcutEditorMode::List => return false,
+        };
+        if let Some(conf) = self.find_shortcut_conflict(self.sc_combo_input.as_str(), ignore_idx) {
+            let other = self.shortcuts[conf].comment;
+            self.status.clear();
+            let _ = write!(
+                self.status,
+                "Conflicto: '{}' ya asignado a {}",
+                self.sc_combo_input.as_str(),
+                if other.is_empty() {
+                    self.shortcuts[conf].command.as_str()
+                } else {
+                    other.as_str()
+                }
+            );
+            return false;
+        }
+        let item = ShortcutItem {
+            combo: self.sc_combo_input,
+            comment: self.sc_comment_input,
+            command: self.sc_cmd_input,
+            is_dbus_path: self.sc_is_dbus,
+            enabled: self.sc_enabled,
+        };
+        match self.shortcut_editor {
+            ShortcutEditorMode::Edit(idx) => {
+                if idx < self.shortcuts.len() {
+                    if self.shortcuts[idx] != item {
+                        self.shortcut_generation = self.shortcut_generation.wrapping_add(1);
+                        self.shortcuts[idx] = item;
+                        if self.live_system {
+                            self.apply_requested = true;
+                        }
+                    }
+                    self.shortcut_selected = idx;
+                }
+                self.status = InlineStr::from_str_truncate(if self.live_system {
+                    "Tecla rápida actualizada; aplicando…"
+                } else {
+                    "Tecla rápida actualizada (pulsa Aplicar para guardar)"
+                });
+            }
+            ShortcutEditorMode::Add => {
+                self.pending_shortcut_edit = Some(ShortcutEdit::add(item));
+                self.status = InlineStr::from_str_truncate(if self.live_system {
+                    "Tecla rápida añadida; aplicando…"
+                } else {
+                    "Tecla rápida añadida (pulsa Aplicar para guardar)"
+                });
+            }
+            ShortcutEditorMode::List => {}
+        }
+        self.shortcut_editor = ShortcutEditorMode::List;
+        self.capturing_shortcut = false;
+        self.open_dropdown = ActiveDropdown::None;
+        true
+    }
+
     fn sync_mime_input(&mut self) {
         if let Some(row) = self.mime_rows.get(self.mime_selected) {
             self.mime_app_input = row.desktop_app;
@@ -1237,6 +1609,9 @@ impl SettingsApp {
     }
 
     fn prepare_apply_snapshot(&mut self) -> Option<ApplySnapshot> {
+        if self.discovery_busy {
+            return None;
+        }
         if self.view == ViewMode::Category(SettingsCategory::Appearance)
             && self.appearance_tab == 8
             && self.focus_field == 1
@@ -1287,6 +1662,11 @@ impl SettingsApp {
     }
 
     fn apply_config_live(&mut self) {
+        // CLI --apply has no event loop; load the same real models synchronously.
+        if self.discovery_pending {
+            self.discovery_pending = false;
+            self.install_discovery(background::Discovery::load(()));
+        }
         if let Some(snapshot) = self.prepare_apply_snapshot() {
             self.status = snapshot.run().unwrap_or_else(|status| status);
         }
@@ -1309,12 +1689,23 @@ impl SettingsApp {
         );
         let mut count = 0;
         for idx in 0..SettingsCategory::ALL.len() + APPEARANCE_TABS.len() {
-            let label = if idx < SettingsCategory::ALL.len() {
-                SettingsCategory::ALL[idx].label()
+            let (label, matches) = if idx < SettingsCategory::ALL.len() {
+                let cat = SettingsCategory::ALL[idx];
+                let q = self.search_query.as_str();
+                (
+                    cat.label(),
+                    settings_search_matches(cat.label(), q)
+                        || settings_search_matches(cat.subtitle(), q)
+                        || settings_search_matches(cat.search_keywords(), q),
+                )
             } else {
-                APPEARANCE_TABS[idx - SettingsCategory::ALL.len()]
+                let tab = APPEARANCE_TABS[idx - SettingsCategory::ALL.len()];
+                (
+                    tab,
+                    settings_search_matches(tab, self.search_query.as_str()),
+                )
             };
-            if !settings_search_matches(label, self.search_query.as_str()) {
+            if !matches {
                 continue;
             }
             let width = (w - 64.0) * 0.5;
@@ -1475,16 +1866,20 @@ impl SettingsApp {
     ) {
         let avatar_r = UiRect::new(area.x + 6.0, area.y + 4.0, 34.0, 34.0);
         RectWidget::rounded(avatar_r, theme.bg_widget, 17.0).draw(canvas, theme);
-        let initial = self
-            .user_display_name
-            .as_str()
-            .chars()
-            .next()
-            .map(|c| c.to_ascii_uppercase().to_string())
-            .unwrap_or_else(|| "U".to_string());
+        let mut initial = InlineStr::<4>::new();
+        let _ = write!(
+            initial,
+            "{}",
+            self.user_display_name
+                .as_str()
+                .chars()
+                .next()
+                .unwrap_or('U')
+                .to_ascii_uppercase()
+        );
         canvas.draw_text_aligned(
             text,
-            &initial,
+            initial.as_str(),
             avatar_r,
             theme.text_primary,
             14.0,
@@ -1669,6 +2064,7 @@ impl SettingsApp {
             "Fondo de la pantalla de bloqueo",
             "Icono y aspecto del menú",
             "Opciones del menú contextual del explorador",
+            "Mica y temas propios del navegador",
         ];
         let gap = 8.0;
         let columns = 3;
@@ -1756,6 +2152,7 @@ impl SettingsApp {
             8 => self.draw_lock_appearance(canvas, text, input, theme, bump, body),
             9 => self.draw_menu_appearance(canvas, text, input, theme, bump, body),
             10 => self.draw_context_menu_page(canvas, text, input, theme, bump, body),
+            11 => self.draw_browser_appearance(canvas, text, input, theme, body),
             _ => self.draw_appearance_wallpaper_tab(canvas, text, input, theme, bump, body),
         }
     }
@@ -1998,6 +2395,12 @@ impl SettingsApp {
     }
 
     fn open_menu_icon_picker(&mut self) {
+        if self.menu_icon_picker_rx.is_none() {
+            self.menu_icon_picker_pending = true;
+        }
+    }
+
+    fn start_menu_icon_picker(&mut self) {
         if self.menu_icon_picker_rx.is_some() {
             return;
         }
@@ -2005,6 +2408,7 @@ impl SettingsApp {
         let (tx, rx) = std::sync::mpsc::channel();
         self.menu_icon_picker_rx = Some(rx);
         self.status = InlineStr::from_str_truncate("Selecciona una imagen PNG o SVG para el logo");
+        let waker = self.waker.clone();
         std::thread::spawn(move || {
             let mut command = core_ui::applet_command("rx-fm");
             command.arg("--pick-image");
@@ -2018,6 +2422,10 @@ impl SettingsApp {
                         let _ = tx.send(chosen);
                     }
                 }
+            }
+            drop(tx);
+            if let Some(waker) = waker {
+                waker.wake();
             }
         });
     }
@@ -2184,9 +2592,11 @@ impl SettingsApp {
                         self.cfg.theme.text_on_accent = core_ui::gtk_theme::contrast_fg(def_acc);
                     }
                 }
-                self.status = InlineStr::from_str_truncate(&format!(
+                self.status.clear();
+                let _ = write!(
+                    self.status,
                     "Modo {label} seleccionado (pulsa Aplicar para guardar)"
-                ));
+                );
             }
         }
         y += 66.0;
@@ -2512,6 +2922,67 @@ impl SettingsApp {
         );
     }
 
+    fn draw_browser_appearance(
+        &mut self,
+        canvas: &mut SurfaceCanvas,
+        text: &mut TextEngine,
+        input: &InputState,
+        theme: &Theme,
+        area: UiRect,
+    ) {
+        use core_ui::config::BrowserAppearance;
+        canvas.draw_text(
+            text,
+            "Apariencia del navegador",
+            UiRect::new(area.x, area.y, area.w, 30.0),
+            theme.text_primary,
+            theme.font_size + 2.0,
+        );
+        for (index, (mode, label)) in [
+            (BrowserAppearance::Automatic, "Automática"),
+            (BrowserAppearance::Arena, "ArenaDE"),
+            (BrowserAppearance::Own, "Propia"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let width = area.w / 3.0;
+            let rect = UiRect::new(
+                area.x + index as f32 * width,
+                area.y + 42.0,
+                width - 8.0,
+                34.0,
+            );
+            let mut button = ButtonWidget::new(rect, label);
+            if self.cfg.browser_appearance == mode {
+                button.variant = ButtonVariant::Accent;
+            }
+            if button.show(canvas, text, input, theme).clicked {
+                self.cfg.browser_appearance = mode;
+            }
+        }
+        for (index, label) in [
+            "Automática: Firefox usa Mica con el tema predeterminado.",
+            "Al elegir un tema personalizado, su apariencia tiene prioridad.",
+            "ArenaDE: Firefox mantiene el material y los controles de ArenaDE.",
+            "Propia: Firefox conserva tu CSS y deja de aplicar el estilo ArenaDE.",
+            "Brave conserva sus temas; ArenaDE selecciona el marco del sistema.",
+            "La barra del escritorio sigue el tema de ArenaDE en ambos navegadores.",
+            "Pulsa Aplicar y reinicia los navegadores para cargar estos ajustes.",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            canvas.draw_text(
+                text,
+                label,
+                UiRect::new(area.x, area.y + 98.0 + index as f32 * 30.0, area.w, 28.0),
+                theme.text_secondary,
+                theme.font_size - 1.0,
+            );
+        }
+    }
+
     fn draw_appearance_icons_cursor_tab(
         &mut self,
         canvas: &mut SurfaceCanvas,
@@ -2533,31 +3004,32 @@ impl SettingsApp {
             self.cfg.icon_theme.as_str()
         };
         let mut selected = find_inline_idx(choices, current);
-        let mut items = ArenaVec::new_in(bump);
-        for choice in choices {
-            items.push(ListItem {
-                primary: choice.as_str(),
-                secondary: None,
-            });
-        }
         let list = UiRect::new(area.x, area.y, area.w, area.h - 76.0);
-        let mut widget = ListWidget::new(list, items.as_slice());
+        let mut widget = ListWidget::new(list, &[]);
         widget.row_height = 40.0;
         widget.focused = true;
-        if widget
-            .show_scrolled(
-                canvas,
-                text,
-                input,
-                theme,
-                &mut selected,
-                &mut self.appearance_scroll,
-            )
-            .selection_changed
-        {
+        let list_res = widget.show_scrolled_with(
+            canvas,
+            text,
+            input,
+            theme,
+            choices.len(),
+            |index| ListItem {
+                primary: choices[index].as_str(),
+                secondary: None,
+            },
+            &mut selected,
+            &mut self.appearance_scroll,
+        );
+        if list_res.selection_changed || list_res.activated_index.is_some() {
             if let Some(choice) = choices.get(selected).copied() {
                 if cursor {
-                    self.cfg.cursor_theme = choice;
+                    if choice != self.cfg.cursor_theme {
+                        self.cfg.cursor_theme = choice;
+                        self.status = InlineStr::from_str_truncate(
+                            "Cursor seleccionado (pulsa Aplicar para guardar)",
+                        );
+                    }
                 } else {
                     self.cfg.icon_theme = choice;
                     self.icons.set_theme(choice.as_str());
@@ -2592,7 +3064,13 @@ impl SettingsApp {
                 .show(canvas, input, theme, &mut size, &mut self.drag_cursor_size)
                 .changed
             {
-                self.cfg.cursor_size = (size.round() as u32).clamp(16, 48);
+                let next_size = (size.round() as u32).clamp(16, 48);
+                if next_size != self.cfg.cursor_size {
+                    self.cfg.cursor_size = next_size;
+                    self.status = InlineStr::from_str_truncate(
+                        "Tamaño del cursor actualizado (pulsa Aplicar)",
+                    );
+                }
             }
         } else {
             for (idx, name) in [
@@ -2980,7 +3458,7 @@ impl SettingsApp {
             ("Logo", ImagePickerTarget::LockLogo, 2),
             ("Imagen de fondo", ImagePickerTarget::LockBackground, 3),
         ] {
-            if focus == 3 && self.cfg.lock_appearance.background == LockBackground::Stars {
+            if focus == 3 && !self.cfg.lock_appearance.background.needs_image() {
                 continue;
             }
             let (row, next) = rest.split_top(40.0);
@@ -3106,6 +3584,12 @@ impl SettingsApp {
     }
 
     fn open_image_picker(&mut self, target: ImagePickerTarget) {
+        if self.wallpaper_picker_rx.is_none() {
+            self.image_picker_pending = Some(target);
+        }
+    }
+
+    fn start_image_picker(&mut self, target: ImagePickerTarget) {
         if self.wallpaper_picker_rx.is_some() {
             return;
         }
@@ -3120,6 +3604,7 @@ impl SettingsApp {
         let (tx, rx) = std::sync::mpsc::channel();
         self.wallpaper_picker_rx = Some(rx);
         self.status = InlineStr::from_str_truncate("Abriendo selector de archivos (rx-fm)...");
+        let waker = self.waker.clone();
         std::thread::spawn(move || {
             let exe = std::env::current_exe()
                 .ok()
@@ -3140,6 +3625,10 @@ impl SettingsApp {
                         let _ = tx.send(chosen);
                     }
                 }
+            }
+            drop(tx);
+            if let Some(waker) = waker {
+                waker.wake();
             }
         });
     }
@@ -4112,7 +4601,7 @@ impl SettingsApp {
                 .get(self.backlight_selected)
                 .map(|d| d.as_str())
                 .unwrap_or("");
-            let _ = set_backlight_device_pct(dev, clamped);
+            self.backlight_pending = Some((InlineStr::from_str_truncate(dev), clamped));
         }
     }
 
@@ -4244,7 +4733,7 @@ impl SettingsApp {
         .clicked
         {
             self.apply_backlight_pct(self.backlight_pct.round() as u32);
-            self.status = InlineStr::from_str_truncate("Nivel de brillo aplicado al hardware");
+            self.status = InlineStr::from_str_truncate("Aplicando nivel de brillo…");
         }
 
         let (_, rest) = rest.split_top(10.0);
@@ -4574,70 +5063,386 @@ impl SettingsApp {
         bump: &Bump,
         area: UiRect,
     ) {
-        let (list_r, rest) = area.split_top(150.0);
-        let shortcuts = &self.shortcuts;
-        let rows = &mut self.shortcut_rows;
-        let mut list = ListWidget::new(list_r, &[]);
-        list.focused = !self.capturing_shortcut && self.focus_field == 3;
-        let list_res = list.show_scrolled_with(
-            canvas,
-            text,
-            input,
-            theme,
-            shortcuts.len(),
-            |index| ListItem {
-                primary: rows.label(index, shortcuts[index], bump),
-                secondary: None,
-            },
-            &mut self.shortcut_selected,
-            &mut self.shortcut_scroll,
-        );
-        if list_res.selection_changed {
-            self.sync_shortcut_inputs();
+        match self.shortcut_editor {
+            ShortcutEditorMode::List => {
+                self.draw_shortcuts_list(canvas, text, input, theme, bump, area);
+            }
+            ShortcutEditorMode::Add | ShortcutEditorMode::Edit(_) => {
+                self.draw_shortcuts_editor(canvas, text, input, theme, bump, area);
+            }
         }
-        if list_res.activated_index.is_some() {
-            self.focus_field = 3;
+    }
+
+    fn draw_shortcuts_list(
+        &mut self,
+        canvas: &mut SurfaceCanvas,
+        text: &mut TextEngine,
+        input: &InputState,
+        theme: &Theme,
+        bump: &Bump,
+        area: UiRect,
+    ) {
+        let (toolbar_r, rest) = area.split_top(30.0);
+        let add_btn = UiRect::new(toolbar_r.x, toolbar_r.y, 106.0, 28.0);
+        let edit_btn = UiRect::new(add_btn.x + add_btn.w + 8.0, toolbar_r.y, 112.0, 28.0);
+        let del_btn = UiRect::new(edit_btn.x + edit_btn.w + 8.0, toolbar_r.y, 94.0, 28.0);
+        let rst_btn = UiRect::new(
+            (toolbar_r.x + toolbar_r.w - 196.0).max(del_btn.x + del_btn.w + 8.0),
+            toolbar_r.y,
+            196.0,
+            28.0,
+        );
+
+        if (ButtonWidget {
+            rect: add_btn,
+            label: "Añadir…",
+            variant: ButtonVariant::Accent,
+            focused: false,
+            disabled: false,
+        })
+        .show(canvas, text, input, theme)
+        .clicked
+        {
+            self.sc_combo_input = InlineStr::new();
+            self.sc_comment_input = InlineStr::new();
+            self.sc_cmd_input = InlineStr::new();
+            self.sc_is_dbus = false;
+            self.sc_enabled = true;
+            self.capturing_shortcut = false;
+            self.open_dropdown = ActiveDropdown::None;
+            self.focus_field = 0;
+            self.shortcut_editor = ShortcutEditorMode::Add;
+            return;
+        }
+        if (ButtonWidget {
+            rect: edit_btn,
+            label: "Modificar…",
+            variant: ButtonVariant::Normal,
+            focused: false,
+            disabled: self.shortcuts.is_empty(),
+        })
+        .show(canvas, text, input, theme)
+        .clicked
+            && self.shortcut_selected < self.shortcuts.len()
+        {
+            self.sync_shortcut_inputs();
+            self.capturing_shortcut = false;
+            self.open_dropdown = ActiveDropdown::None;
+            self.focus_field = 0;
+            self.shortcut_editor = ShortcutEditorMode::Edit(self.shortcut_selected);
+            return;
+        }
+        if (ButtonWidget {
+            rect: del_btn,
+            label: "Eliminar",
+            variant: ButtonVariant::Normal,
+            focused: false,
+            disabled: self.shortcuts.is_empty(),
+        })
+        .show(canvas, text, input, theme)
+        .clicked
+            && self.shortcut_selected < self.shortcuts.len()
+        {
+            self.shortcut_generation = self.shortcut_generation.wrapping_add(1);
+            self.shortcuts.remove(self.shortcut_selected);
+            if self.shortcut_selected >= self.shortcuts.len() && !self.shortcuts.is_empty() {
+                self.shortcut_selected = self.shortcuts.len() - 1;
+            }
+            self.sync_shortcut_inputs();
+            if self.live_system {
+                self.apply_requested = true;
+            }
+            self.status = InlineStr::from_str_truncate(if self.live_system {
+                "Tecla rápida eliminada; aplicando…"
+            } else {
+                "Tecla rápida eliminada (pulsa Aplicar para guardar)"
+            });
+        }
+        if ButtonWidget::new(rst_btn, "Restaurar predeterminados")
+            .show(canvas, text, input, theme)
+            .clicked
+        {
+            self.pending_shortcut_edit = Some(ShortcutEdit::restore());
         }
 
         let (_, rest) = rest.split_top(8.0);
-        let (r1, rest) = rest.split_top(30.0);
+        let (header_r, rest) = rest.split_top(26.0);
+        RectWidget::rounded(header_r, theme.bg_widget, 4.0).draw(canvas, theme);
+        let col_x_combo = header_r.x + 64.0;
+        let col_x_desc = header_r.x + 244.0;
+        let col_x_cmd = header_r.x + 448.0;
+        let hdr_sz = (theme.font_size - 1.0).max(11.0);
         canvas.draw_text(
             text,
-            "Atajo:",
-            UiRect::new(r1.x, r1.y + 4.0, 50.0, 24.0),
-            theme.text_primary,
-            theme.font_size,
+            "Activo",
+            UiRect::new(header_r.x + 8.0, header_r.y + 4.0, 52.0, 18.0),
+            theme.text_secondary,
+            hdr_sz,
         );
-        let c_r = UiRect::new(r1.x + 52.0, r1.y, 130.0, 28.0);
-        if (TextInputWidget {
-            rect: c_r,
-            placeholder: "Control+Alt+T",
-            password_mode: false,
-            focused: !self.capturing_shortcut && self.focus_field == 0,
-        })
-        .show(canvas, text, input, theme, bump, &mut self.sc_combo_input)
-        .clicked
-        {
-            self.capturing_shortcut = false;
-            self.focus_field = 0;
+        canvas.draw_text(
+            text,
+            "Atajo",
+            UiRect::new(col_x_combo, header_r.y + 4.0, 170.0, 18.0),
+            theme.text_secondary,
+            hdr_sz,
+        );
+        canvas.draw_text(
+            text,
+            "Descripción",
+            UiRect::new(col_x_desc, header_r.y + 4.0, 194.0, 18.0),
+            theme.text_secondary,
+            hdr_sz,
+        );
+        canvas.draw_text(
+            text,
+            "Acción / Comando",
+            UiRect::new(
+                col_x_cmd,
+                header_r.y + 4.0,
+                (header_r.x + header_r.w - col_x_cmd - 8.0).max(80.0),
+                18.0,
+            ),
+            theme.text_secondary,
+            hdr_sz,
+        );
+
+        let (_, rest) = rest.split_top(4.0);
+        let table_h = (rest.h - 26.0).max(96.0);
+        let (table_r, rest) = rest.split_top(table_h);
+        let (_, hint_r) = rest.split_top(4.0);
+
+        if !self.shortcuts.is_empty() && self.shortcut_selected >= self.shortcuts.len() {
+            self.shortcut_selected = self.shortcuts.len() - 1;
+        }
+        if !self.shortcuts.is_empty() && self.open_dropdown == ActiveDropdown::None {
+            if input.key_up && self.shortcut_selected > 0 {
+                self.shortcut_selected -= 1;
+                self.sync_shortcut_inputs();
+            } else if input.key_down && self.shortcut_selected + 1 < self.shortcuts.len() {
+                self.shortcut_selected += 1;
+                self.sync_shortcut_inputs();
+            } else if input.key_enter && self.shortcut_selected < self.shortcuts.len() {
+                self.sync_shortcut_inputs();
+                self.capturing_shortcut = false;
+                self.shortcut_editor = ShortcutEditorMode::Edit(self.shortcut_selected);
+                return;
+            } else if input.key_delete && self.shortcut_selected < self.shortcuts.len() {
+                self.shortcut_generation = self.shortcut_generation.wrapping_add(1);
+                self.shortcuts.remove(self.shortcut_selected);
+                if self.shortcut_selected >= self.shortcuts.len() && !self.shortcuts.is_empty() {
+                    self.shortcut_selected = self.shortcuts.len() - 1;
+                }
+                self.sync_shortcut_inputs();
+                if self.live_system {
+                    self.apply_requested = true;
+                }
+            }
         }
 
-        let grab_r = UiRect::new(c_r.x + c_r.w + 6.0, r1.y, 108.0, 28.0);
-        let grab_label = if self.capturing_shortcut {
-            "Pulsa teclas..."
-        } else {
-            "Grabar tecla"
+        let row_h = 34.0;
+        let content_height = self.shortcuts.len() as f32 * row_h;
+        let track = self
+            .shortcut_scroll
+            .viewport(table_r, content_height, row_h, input);
+        let row_w = table_r.w - if track.is_some() { 20.0 } else { 0.0 };
+        let scroll_y = self.shortcut_scroll.offset();
+        let first = (scroll_y / row_h).floor().max(0.0) as usize;
+        let visible_count = (table_r.h / row_h).ceil().max(1.0) as usize + 1;
+        let end = (first + visible_count).min(self.shortcuts.len());
+
+        for idx in first..end {
+            let y = table_r.y + idx as f32 * row_h - scroll_y;
+            if y < table_r.y - 0.5 || y + row_h > table_r.y + table_r.h + 0.5 {
+                continue;
+            }
+            let row_r = UiRect::new(table_r.x, y, row_w, row_h);
+            let is_sel = idx == self.shortcut_selected;
+            let hovered = row_r.contains(input.pointer_pos.0, input.pointer_pos.1);
+            if is_sel || hovered {
+                let bg = if is_sel {
+                    theme.bg_active
+                } else {
+                    theme.bg_hover
+                };
+                RectWidget::rounded(row_r.inset(1.0), bg, 4.0).draw(canvas, theme);
+            }
+            if is_sel {
+                RectWidget::rounded(
+                    UiRect::new(row_r.x + 2.0, row_r.y + 8.0, 3.0, 18.0),
+                    theme.accent,
+                    1.5,
+                )
+                .draw(canvas, theme);
+            }
+
+            let cb_r = UiRect::new(row_r.x + 14.0, row_r.y + 5.0, 24.0, 24.0);
+            let mut enabled = self.shortcuts[idx].enabled;
+            if CheckboxWidget::new(cb_r, "")
+                .show(canvas, text, input, theme, &mut enabled)
+                .toggled
+            {
+                self.shortcuts[idx].enabled = enabled;
+                self.shortcut_generation = self.shortcut_generation.wrapping_add(1);
+                self.shortcut_selected = idx;
+                self.sync_shortcut_inputs();
+                if self.live_system {
+                    self.apply_requested = true;
+                }
+                self.status = InlineStr::from_str_truncate(if enabled {
+                    "Tecla rápida activada"
+                } else {
+                    "Tecla rápida desactivada"
+                });
+            }
+
+            let item = self.shortcuts[idx];
+            let fg = if item.enabled {
+                theme.text_primary
+            } else {
+                theme.text_secondary
+            };
+
+            let pill_r = UiRect::new(row_r.x + 64.0, row_r.y + 4.0, 168.0, 26.0);
+            RectWidget {
+                rect: pill_r,
+                fill: Some(theme.bg_widget),
+                fill_bottom: None,
+                border: Some(theme.border),
+                radius: 5.0,
+            }
+            .draw(canvas, theme);
+            canvas.draw_text(
+                text,
+                item.combo.as_str(),
+                UiRect::new(pill_r.x + 8.0, pill_r.y + 4.0, pill_r.w - 14.0, 18.0),
+                fg,
+                (theme.font_size - 0.5).max(11.0),
+            );
+
+            let (desc_str, desc_fg) = if item.comment.is_empty() {
+                ("(Sin descripción)", theme.text_secondary)
+            } else {
+                (item.comment.as_str(), fg)
+            };
+            canvas.draw_text(
+                text,
+                desc_str,
+                UiRect::new(row_r.x + 244.0, row_r.y + 7.0, 194.0, 20.0),
+                desc_fg,
+                theme.font_size,
+            );
+
+            let action_str = self.shortcut_rows.action_label(idx, item, bump);
+            let action_w = (row_w - 456.0).max(80.0);
+            canvas.draw_text(
+                text,
+                action_str,
+                UiRect::new(row_r.x + 448.0, row_r.y + 7.0, action_w, 20.0),
+                theme.text_secondary,
+                (theme.font_size - 0.5).max(11.0),
+            );
+
+            if hovered
+                && input.pointer_just_released
+                && !cb_r.contains(input.pointer_pos.0, input.pointer_pos.1)
+            {
+                self.shortcut_selected = idx;
+                self.sync_shortcut_inputs();
+                let now = std::time::Instant::now();
+                let is_double = self.shortcut_last_click.is_some_and(|(t, prev_idx)| {
+                    prev_idx == idx
+                        && t.elapsed().as_millis() <= u128::from(self.cfg.mouse_double_click_ms)
+                });
+                if is_double {
+                    self.shortcut_last_click = None;
+                    self.capturing_shortcut = false;
+                    self.open_dropdown = ActiveDropdown::None;
+                    self.focus_field = 0;
+                    self.shortcut_editor = ShortcutEditorMode::Edit(idx);
+                    return;
+                }
+                self.shortcut_last_click = Some((now, idx));
+            }
+        }
+
+        if let Some(track) = track {
+            self.shortcut_scroll.draw_scrollbar(
+                canvas,
+                input,
+                theme,
+                track,
+                table_r.h,
+                content_height,
+            );
+        }
+
+        canvas.draw_text(
+            text,
+            "Doble clic en un atajo para editar · Clic en la casilla para activar o desactivar",
+            UiRect::new(hint_r.x, hint_r.y + 2.0, hint_r.w, 20.0),
+            theme.text_secondary,
+            (theme.font_size - 1.0).max(11.0),
+        );
+    }
+
+    fn draw_shortcuts_editor(
+        &mut self,
+        canvas: &mut SurfaceCanvas,
+        text: &mut TextEngine,
+        input: &InputState,
+        theme: &Theme,
+        bump: &Bump,
+        area: UiRect,
+    ) {
+        RectWidget {
+            rect: area,
+            fill: Some(theme.bg_widget),
+            fill_bottom: None,
+            border: Some(theme.border),
+            radius: 8.0,
+        }
+        .draw(canvas, theme);
+
+        let card = area.inset(16.0);
+        let title = match self.shortcut_editor {
+            ShortcutEditorMode::Add => "Añadir tecla de acceso rápido",
+            ShortcutEditorMode::Edit(_) => "Modificar tecla de acceso rápido",
+            ShortcutEditorMode::List => return,
         };
-        let grab_variant = if self.capturing_shortcut {
-            ButtonVariant::Accent
+        let (title_r, rest) = card.split_top(28.0);
+        canvas.draw_text(text, title, title_r, theme.text_primary, 16.0);
+
+        let (_, rest) = rest.split_top(10.0);
+        let (lbl_key_r, rest) = rest.split_top(22.0);
+        canvas.draw_text(
+            text,
+            "Tecla de acceso rápido:",
+            lbl_key_r,
+            theme.text_secondary,
+            theme.font_size,
+        );
+
+        let (_, rest) = rest.split_top(4.0);
+        let (grab_row, rest) = rest.split_top(34.0);
+        let grab_w = (grab_row.w - 108.0).max(200.0);
+        let grab_r = UiRect::new(grab_row.x, grab_row.y, grab_w, 34.0);
+        let clear_r = UiRect::new(grab_r.x + grab_r.w + 8.0, grab_row.y, 100.0, 34.0);
+        let grab_label = if self.capturing_shortcut {
+            "Pulsa la combinación de teclas… (Esc cancela)"
+        } else if self.sc_combo_input.is_empty() {
+            "Haz clic aquí para grabar una combinación…"
         } else {
-            ButtonVariant::Normal
+            self.sc_combo_input.as_str()
         };
         if (ButtonWidget {
             rect: grab_r,
             label: grab_label,
-            variant: grab_variant,
-            focused: false,
+            variant: if self.capturing_shortcut {
+                ButtonVariant::Accent
+            } else {
+                ButtonVariant::Normal
+            },
+            focused: self.capturing_shortcut,
             disabled: false,
         })
         .show(canvas, text, input, theme)
@@ -4651,23 +5456,89 @@ impl SettingsApp {
                 "Captura cancelada"
             });
         }
+        if ButtonWidget::new(clear_r, "Limpiar")
+            .show(canvas, text, input, theme)
+            .clicked
+        {
+            self.sc_combo_input = InlineStr::new();
+            self.capturing_shortcut = false;
+        }
 
+        let (_, rest) = rest.split_top(8.0);
+        let (manual_r, rest) = rest.split_top(28.0);
         canvas.draw_text(
             text,
-            "Desc:",
-            UiRect::new(grab_r.x + grab_r.w + 8.0, r1.y + 4.0, 44.0, 24.0),
+            "Escribir manualmente:",
+            UiRect::new(manual_r.x, manual_r.y + 4.0, 146.0, 22.0),
+            theme.text_secondary,
+            (theme.font_size - 0.5).max(11.0),
+        );
+        let combo_input_r = UiRect::new(
+            manual_r.x + 150.0,
+            manual_r.y,
+            (manual_r.w - 150.0).max(160.0),
+            28.0,
+        );
+        if (TextInputWidget {
+            rect: combo_input_r,
+            placeholder: "Ej. Meta, Control+Alt+T o XF86AudioRaiseVolume",
+            password_mode: false,
+            focused: !self.capturing_shortcut && self.focus_field == 0,
+        })
+        .show(canvas, text, input, theme, bump, &mut self.sc_combo_input)
+        .clicked
+        {
+            self.capturing_shortcut = false;
+            self.focus_field = 0;
+        }
+
+        let ignore_idx = match self.shortcut_editor {
+            ShortcutEditorMode::Edit(idx) => Some(idx),
+            _ => None,
+        };
+        let conflict = self.find_shortcut_conflict(self.sc_combo_input.as_str(), ignore_idx);
+        let (_, rest) = rest.split_top(6.0);
+        let (warn_r, rest) = rest.split_top(22.0);
+        if let Some(conf) = conflict {
+            let mut warn = InlineStr::<128>::new();
+            let other = self.shortcuts[conf].comment;
+            let _ = write!(
+                warn,
+                "Conflicto: '{}' ya está asignado a {}",
+                self.sc_combo_input.as_str(),
+                if other.is_empty() {
+                    self.shortcuts[conf].command.as_str()
+                } else {
+                    other.as_str()
+                }
+            );
+            canvas.draw_text(
+                text,
+                warn.as_str(),
+                warn_r,
+                ColorRgba::rgb(0xFF, 0x7A, 0x7A),
+                (theme.font_size - 0.5).max(11.0),
+            );
+        }
+
+        let (_, rest) = rest.split_top(8.0);
+        let (desc_row, rest) = rest.split_top(28.0);
+        canvas.draw_text(
+            text,
+            "Descripción:",
+            UiRect::new(desc_row.x, desc_row.y + 4.0, 146.0, 22.0),
             theme.text_primary,
             theme.font_size,
         );
         let desc_r = UiRect::new(
-            grab_r.x + grab_r.w + 54.0,
-            r1.y,
-            (r1.x + r1.w - (grab_r.x + grab_r.w + 54.0)).max(90.0),
+            desc_row.x + 150.0,
+            desc_row.y,
+            (desc_row.w - 150.0).max(160.0),
             28.0,
         );
         if (TextInputWidget {
             rect: desc_r,
-            placeholder: "Descripción",
+            placeholder: "Ej. Abrir terminal",
             password_mode: false,
             focused: !self.capturing_shortcut && self.focus_field == 1,
         })
@@ -4678,17 +5549,17 @@ impl SettingsApp {
             self.focus_field = 1;
         }
 
-        let (_, rest) = rest.split_top(8.0);
-        let (r_type, rest) = rest.split_top(30.0);
+        let (_, rest) = rest.split_top(10.0);
+        let (type_row, rest) = rest.split_top(28.0);
         canvas.draw_text(
             text,
-            "Tipo:",
-            UiRect::new(r_type.x, r_type.y + 4.0, 48.0, 24.0),
+            "Tipo de acción:",
+            UiRect::new(type_row.x, type_row.y + 4.0, 146.0, 22.0),
             theme.text_primary,
             theme.font_size,
         );
-        let cmd_type_r = UiRect::new(r_type.x + 52.0, r_type.y, 96.0, 28.0);
-        let dbus_type_r = UiRect::new(cmd_type_r.x + 102.0, r_type.y, 116.0, 28.0);
+        let cmd_type_r = UiRect::new(type_row.x + 150.0, type_row.y, 104.0, 28.0);
+        let dbus_type_r = UiRect::new(cmd_type_r.x + 112.0, type_row.y, 174.0, 28.0);
         if (ButtonWidget {
             rect: cmd_type_r,
             label: "Comando",
@@ -4704,10 +5575,11 @@ impl SettingsApp {
         .clicked
         {
             self.sc_is_dbus = false;
+            self.open_dropdown = ActiveDropdown::None;
         }
         if (ButtonWidget {
             rect: dbus_type_r,
-            label: "Método D-Bus",
+            label: "Acción del sistema (D-Bus)",
             variant: if self.sc_is_dbus {
                 ButtonVariant::Accent
             } else {
@@ -4724,9 +5596,13 @@ impl SettingsApp {
                 self.sc_cmd_input = InlineStr::from_str_truncate(DBUS_PRESET_PATHS[0]);
             }
         }
-
         if self.sc_is_dbus {
-            let preset_r = UiRect::new(dbus_type_r.x + 124.0, r_type.y, 180.0, 28.0);
+            let preset_r = UiRect::new(
+                dbus_type_r.x + dbus_type_r.w + 8.0,
+                type_row.y,
+                (type_row.x + type_row.w - (dbus_type_r.x + dbus_type_r.w + 8.0)).max(140.0),
+                28.0,
+            );
             let p_idx = DBUS_PRESET_PATHS
                 .iter()
                 .position(|&p| !p.is_empty() && p == self.sc_cmd_input.as_str())
@@ -4745,17 +5621,26 @@ impl SettingsApp {
             );
         }
 
-        let (_, rest) = rest.split_top(8.0);
-        let (r2, rest) = rest.split_top(30.0);
-        let lbl2 = if self.sc_is_dbus { "D-Bus:" } else { "Cmd:" };
+        let (_, rest) = rest.split_top(10.0);
+        let (cmd_row, rest) = rest.split_top(28.0);
+        let cmd_lbl = if self.sc_is_dbus {
+            "Ruta D-Bus:"
+        } else {
+            "Comando:"
+        };
         canvas.draw_text(
             text,
-            lbl2,
-            UiRect::new(r2.x, r2.y + 4.0, 56.0, 24.0),
+            cmd_lbl,
+            UiRect::new(cmd_row.x, cmd_row.y + 4.0, 146.0, 22.0),
             theme.text_primary,
             theme.font_size,
         );
-        let cmd_r = UiRect::new(r2.x + 60.0, r2.y, (r2.w - 190.0).max(140.0), 28.0);
+        let cmd_r = UiRect::new(
+            cmd_row.x + 150.0,
+            cmd_row.y,
+            (cmd_row.w - 150.0).max(160.0),
+            28.0,
+        );
         let ph = if self.sc_is_dbus {
             "/runner/show_hide_dialog"
         } else {
@@ -4765,104 +5650,49 @@ impl SettingsApp {
             rect: cmd_r,
             placeholder: ph,
             password_mode: false,
-            focused: self.focus_field == 2,
+            focused: !self.capturing_shortcut && self.focus_field == 2,
         })
         .show(canvas, text, input, theme, bump, &mut self.sc_cmd_input)
         .clicked
         {
+            self.capturing_shortcut = false;
             self.focus_field = 2;
         }
 
-        let en_r = UiRect::new(cmd_r.x + cmd_r.w + 10.0, r2.y, 110.0, 28.0);
-        CheckboxWidget::new(en_r, "Activo").show(canvas, text, input, theme, &mut self.sc_enabled);
+        let (_, rest) = rest.split_top(10.0);
+        let (en_row, rest) = rest.split_top(28.0);
+        CheckboxWidget::new(
+            UiRect::new(en_row.x + 150.0, en_row.y, 160.0, 28.0),
+            "Atajo activo",
+        )
+        .show(canvas, text, input, theme, &mut self.sc_enabled);
 
-        let (_, r3) = rest.split_top(10.0);
-        let save_btn = UiRect::new(r3.x, r3.y, 106.0, 28.0);
-        let add_btn = UiRect::new(r3.x + 114.0, r3.y, 112.0, 28.0);
-        let del_btn = UiRect::new(r3.x + 234.0, r3.y, 96.0, 28.0);
-        let rst_btn = UiRect::new(r3.x + 338.0, r3.y, 142.0, 28.0);
+        let (_, btn_area) = rest.split_top(14.0);
+        let save_disabled =
+            self.sc_combo_input.is_empty() || self.sc_cmd_input.is_empty() || conflict.is_some();
+        let save_r = UiRect::new(btn_area.x + btn_area.w - 218.0, btn_area.y, 106.0, 30.0);
+        let cancel_r = UiRect::new(btn_area.x + btn_area.w - 104.0, btn_area.y, 104.0, 30.0);
 
-        if ButtonWidget::new(save_btn, "Actualizar")
-            .show(canvas, text, input, theme)
-            .clicked
-            && self.shortcut_selected < self.shortcuts.len()
-            && !self.sc_combo_input.is_empty()
-            && !self.sc_cmd_input.is_empty()
+        if (ButtonWidget {
+            rect: save_r,
+            label: "Guardar",
+            variant: ButtonVariant::Accent,
+            focused: false,
+            disabled: save_disabled,
+        })
+        .show(canvas, text, input, theme)
+        .clicked
         {
-            if let Some(conf) = self
-                .find_shortcut_conflict(self.sc_combo_input.as_str(), Some(self.shortcut_selected))
-            {
-                let other = self.shortcuts[conf].comment;
-                self.status.clear();
-                let _ = write!(
-                    self.status,
-                    "Conflicto: '{}' ya asignado a {}",
-                    self.sc_combo_input.as_str(),
-                    other.as_str()
-                );
-            } else {
-                let is_dbus = self.sc_is_dbus;
-                let updated = ShortcutItem {
-                    combo: self.sc_combo_input,
-                    comment: self.sc_comment_input,
-                    command: self.sc_cmd_input,
-                    is_dbus_path: is_dbus,
-                    enabled: self.sc_enabled,
-                };
-                if self.shortcuts[self.shortcut_selected] != updated {
-                    self.shortcut_generation = self.shortcut_generation.wrapping_add(1);
-                    self.shortcuts[self.shortcut_selected] = updated;
-                }
-                self.status = InlineStr::from_str_truncate(
-                    "Atajo actualizado (pulsa Aplicar para sincronizar)",
-                );
-            }
+            let _ = self.commit_shortcut_draft();
         }
-        if ButtonWidget::new(add_btn, "Añadir nuevo")
-            .show(canvas, text, input, theme)
-            .clicked
-            && !self.sc_combo_input.is_empty()
-            && !self.sc_cmd_input.is_empty()
-        {
-            if let Some(conf) = self.find_shortcut_conflict(self.sc_combo_input.as_str(), None) {
-                let other = self.shortcuts[conf].comment;
-                self.status.clear();
-                let _ = write!(
-                    self.status,
-                    "Conflicto: '{}' ya asignado a {}",
-                    self.sc_combo_input.as_str(),
-                    other.as_str()
-                );
-            } else {
-                let is_dbus = self.sc_is_dbus;
-                self.pending_shortcut_edit = Some(ShortcutEdit::add(ShortcutItem {
-                    combo: self.sc_combo_input,
-                    comment: self.sc_comment_input,
-                    command: self.sc_cmd_input,
-                    is_dbus_path: is_dbus,
-                    enabled: self.sc_enabled,
-                }));
-                self.status =
-                    InlineStr::from_str_truncate("Atajo añadido (pulsa Aplicar para sincronizar)");
-            }
-        }
-        if ButtonWidget::new(del_btn, "Eliminar")
-            .show(canvas, text, input, theme)
-            .clicked
-            && self.shortcut_selected < self.shortcuts.len()
-        {
-            self.shortcut_generation = self.shortcut_generation.wrapping_add(1);
-            self.shortcuts.remove(self.shortcut_selected);
-            if self.shortcut_selected >= self.shortcuts.len() && !self.shortcuts.is_empty() {
-                self.shortcut_selected = self.shortcuts.len() - 1;
-            }
-            self.sync_shortcut_inputs();
-        }
-        if ButtonWidget::new(rst_btn, "Restaurar defaults")
+        if ButtonWidget::new(cancel_r, "Cancelar")
             .show(canvas, text, input, theme)
             .clicked
         {
-            self.pending_shortcut_edit = Some(ShortcutEdit::restore());
+            self.shortcut_editor = ShortcutEditorMode::List;
+            self.capturing_shortcut = false;
+            self.open_dropdown = ActiveDropdown::None;
+            self.status = InlineStr::from_str_truncate("Edición cancelada");
         }
     }
 
@@ -5442,31 +6272,31 @@ impl SettingsApp {
         area: UiRect,
     ) {
         let (list_r, rest) = area.split_top(140.0);
-        let mut items = ArenaVec::<ListItem<'_>>::new_in(bump);
-        for item in &self.xdg_autostart {
-            let mark = if item.enabled { "✓" } else { "✗" };
-            let tray = if item.need_tray { " [tray]" } else { "" };
-            let line = CycleArena::alloc_fmt(
-                bump,
-                format_args!(
-                    "[{}] {}{} → {}",
-                    mark,
-                    item.name.as_str(),
-                    tray,
-                    item.exec.as_str()
-                ),
-            );
-            items.push(ListItem {
-                primary: line,
-                secondary: None,
-            });
-        }
-        if ListWidget::new(list_r, items.as_slice())
-            .show_scrolled(
+        if ListWidget::new(list_r, &[])
+            .show_scrolled_with(
                 canvas,
                 text,
                 input,
                 theme,
+                self.xdg_autostart.len(),
+                |index| {
+                    let item = &self.xdg_autostart[index];
+                    let mark = if item.enabled { "✓" } else { "✗" };
+                    let tray = if item.need_tray { " [tray]" } else { "" };
+                    ListItem {
+                        primary: CycleArena::alloc_fmt(
+                            bump,
+                            format_args!(
+                                "[{}] {}{} → {}",
+                                mark,
+                                item.name.as_str(),
+                                tray,
+                                item.exec.as_str()
+                            ),
+                        ),
+                        secondary: None,
+                    }
+                },
                 &mut self.xdg_autostart_selected,
                 &mut self.xdg_autostart_scroll,
             )
@@ -5546,6 +6376,8 @@ impl SettingsApp {
             .clicked
             && !self.xdg_as_name_input.as_str().trim().is_empty()
             && !self.xdg_as_exec_input.as_str().trim().is_empty()
+            && !self.autostart_busy
+            && self.autostart_pending.is_none()
         {
             let item = XdgAutostartItem {
                 filename: self
@@ -5559,13 +6391,12 @@ impl SettingsApp {
                 enabled: true,
                 need_tray: self.xdg_as_need_tray,
             };
-            if self.live_system {
-                let _ = save_xdg_autostart_item(&item);
-                self.xdg_autostart = load_xdg_autostart();
+            self.autostart_pending = Some(background::AutostartEdit::Save(item));
+            self.status = InlineStr::from_str_truncate(if self.live_system {
+                "Guardando autoarranque…"
             } else {
-                self.xdg_autostart.push(item);
-            }
-            self.status = InlineStr::from_str_truncate("Autostart XDG guardado");
+                "Autostart XDG guardado"
+            });
         }
         if ButtonWidget::new(
             UiRect::new(r3.x + 138.0, r3.y, 118.0, 28.0),
@@ -5574,24 +6405,30 @@ impl SettingsApp {
         .show(canvas, text, input, theme)
         .clicked
             && self.xdg_autostart_selected < self.xdg_autostart.len()
+            && !self.autostart_busy
+            && self.autostart_pending.is_none()
         {
             let mut item = self.xdg_autostart[self.xdg_autostart_selected];
             item.enabled = !item.enabled;
-            self.xdg_autostart[self.xdg_autostart_selected] = item;
             if self.live_system {
-                let _ = save_xdg_autostart_item(&item);
+                self.autostart_pending = Some(background::AutostartEdit::Save(item));
+            } else {
+                self.xdg_autostart[self.xdg_autostart_selected] = item;
             }
         }
         if ButtonWidget::new(UiRect::new(r3.x + 264.0, r3.y, 100.0, 28.0), "Eliminar")
             .show(canvas, text, input, theme)
             .clicked
             && self.xdg_autostart_selected < self.xdg_autostart.len()
+            && !self.autostart_busy
+            && self.autostart_pending.is_none()
         {
             let fname = self.xdg_autostart[self.xdg_autostart_selected].filename;
             if self.live_system {
-                let _ = delete_xdg_autostart_item(fname.as_str());
+                self.autostart_pending = Some(background::AutostartEdit::Delete(fname));
+            } else {
+                self.xdg_autostart.remove(self.xdg_autostart_selected);
             }
-            self.xdg_autostart.remove(self.xdg_autostart_selected);
             if self.xdg_autostart_selected >= self.xdg_autostart.len()
                 && !self.xdg_autostart.is_empty()
             {
@@ -5860,20 +6697,8 @@ impl SettingsApp {
             .clicked
         {
             let m = self.new_mime_input.as_str().trim();
-            if !m.is_empty() && !self.mime_rows.iter().any(|r| r.mime.as_str() == m) {
-                self.mime_rows.insert(
-                    0,
-                    MimeAssocItem {
-                        mime: InlineStr::from_str_truncate(m),
-                        label: InlineStr::from_str_truncate(m),
-                        desktop_app: InlineStr::new(),
-                        added_apps: InlineStr::new(),
-                    },
-                );
-                self.mime_selected = 0;
-                self.mime_list_pos = 0;
-                self.new_mime_input.clear();
-                self.sync_mime_input();
+            if !m.is_empty() {
+                self.mime_pending_add = Some(InlineStr::from_str_truncate(m));
             }
         }
         let del_m_r = UiRect::new(add_m_r.x + 74.0, filter_r.y, 70.0, 26.0);
@@ -5882,11 +6707,7 @@ impl SettingsApp {
             .clicked
             && self.mime_selected < self.mime_rows.len()
         {
-            self.mime_rows.remove(self.mime_selected);
-            if self.mime_selected >= self.mime_rows.len() && !self.mime_rows.is_empty() {
-                self.mime_selected = self.mime_rows.len() - 1;
-            }
-            self.sync_mime_input();
+            self.mime_pending_delete = Some(self.mime_selected);
         }
 
         let (_, rest) = rest.split_top(6.0);
@@ -5899,77 +6720,61 @@ impl SettingsApp {
             apps_list_r.h,
         );
 
-        let mut idx_map = [0usize; 128];
-        let mut map_len = 0usize;
-        let mime_sel_changed = {
-            let q = self.mime_filter_input.as_str().trim();
-            let mut items = ArenaVec::<ListItem<'_>>::new_in(bump);
-            for (real_idx, row) in self.mime_rows.iter().enumerate() {
-                if map_len >= idx_map.len() {
-                    break;
-                }
-                if !q.is_empty()
-                    && !row.mime.as_str().contains(q)
-                    && !row.label.as_str().contains(q)
-                {
-                    continue;
-                }
-                let app_disp = if row.desktop_app.is_empty() {
-                    "(sin asignar)"
-                } else {
-                    row.desktop_app.as_str()
-                };
-                let line = CycleArena::alloc_fmt(
-                    bump,
-                    format_args!("{} → {}", row.label.as_str(), app_disp),
-                );
-                let sec = if row.added_apps.is_empty() {
-                    row.mime.as_str()
-                } else {
-                    CycleArena::alloc_fmt(
-                        bump,
-                        format_args!("{}  (+{})", row.mime.as_str(), row.added_apps.as_str()),
-                    )
-                };
-                items.push(ListItem {
-                    primary: line,
-                    secondary: Some(sec),
-                });
-                idx_map[map_len] = real_idx;
-                map_len += 1;
-            }
-            if self.mime_list_pos >= map_len {
-                self.mime_list_pos = 0;
-            }
-            ListWidget::new(mime_list_r, items.as_slice())
-                .show_scrolled(
-                    canvas,
-                    text,
-                    input,
-                    theme,
-                    &mut self.mime_list_pos,
-                    &mut self.mime_scroll,
-                )
-                .selection_changed
-        };
-        if mime_sel_changed && self.mime_list_pos < map_len {
-            self.mime_selected = idx_map[self.mime_list_pos];
-            self.sync_mime_input();
-        }
-
-        let mut app_items = ArenaVec::<ListItem<'_>>::new_in(bump);
-        for app in &self.desktop_apps {
-            app_items.push(ListItem {
-                primary: app.name.as_str(),
-                secondary: Some(app.desktop_id.as_str()),
-            });
-        }
-        if ListWidget::new(apps_list_r, app_items.as_slice())
-            .show_scrolled(
+        let mime_sel_changed = ListWidget::new(mime_list_r, &[])
+            .show_scrolled_with(
                 canvas,
                 text,
                 input,
                 theme,
+                self.mime_indices.len(),
+                |index| {
+                    let row = &self.mime_rows[self.mime_indices[index]];
+                    let app = if row.desktop_app.is_empty() {
+                        "(sin asignar)"
+                    } else {
+                        row.desktop_app.as_str()
+                    };
+                    ListItem {
+                        primary: CycleArena::alloc_fmt(
+                            bump,
+                            format_args!("{} → {}", row.label.as_str(), app),
+                        ),
+                        secondary: Some(if row.added_apps.is_empty() {
+                            row.mime.as_str()
+                        } else {
+                            CycleArena::alloc_fmt(
+                                bump,
+                                format_args!(
+                                    "{}  (+{})",
+                                    row.mime.as_str(),
+                                    row.added_apps.as_str()
+                                ),
+                            )
+                        }),
+                    }
+                },
+                &mut self.mime_list_pos,
+                &mut self.mime_scroll,
+            )
+            .selection_changed;
+        if mime_sel_changed {
+            if let Some(&index) = self.mime_indices.get(self.mime_list_pos) {
+                self.mime_selected = index;
+                self.sync_mime_input();
+            }
+        }
+
+        if ListWidget::new(apps_list_r, &[])
+            .show_scrolled_with(
+                canvas,
+                text,
+                input,
+                theme,
+                self.desktop_apps.len(),
+                |index| ListItem {
+                    primary: self.desktop_apps[index].name.as_str(),
+                    secondary: Some(self.desktop_apps[index].desktop_id.as_str()),
+                },
                 &mut self.desktop_app_selected,
                 &mut self.desktop_app_scroll,
             )
@@ -6516,10 +7321,7 @@ impl SettingsApp {
                 {
                     self.backlight_selected = sel;
                     if self.live_system {
-                        let devs = load_backlights();
-                        if let Some((_, pct)) = devs.get(sel) {
-                            self.backlight_pct = *pct as f32;
-                        }
+                        self.backlight_refresh_pending = true;
                     }
                 }
                 if !open {
@@ -6799,7 +7601,11 @@ impl XdgAppHandler for SettingsApp {
 
     fn close_requested(&mut self) -> bool {
         self.capturing_shortcut = false;
-        if self.apply_busy {
+        if self.apply_busy
+            || self.autostart_busy
+            || self.autostart_pending.is_some()
+            || self.backlight_pending.is_some()
+        {
             self.close_after_apply = true;
             self.status = InlineStr::from_str_truncate("Terminando de guardar antes de cerrar…");
             false
@@ -6810,7 +7616,7 @@ impl XdgAppHandler for SettingsApp {
     }
 
     fn poll_background(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.poll_settings_workers();
         if let Some(edit) = self.pending_shortcut_edit.take() {
             self.shortcut_generation = self.shortcut_generation.wrapping_add(1);
             match edit.item {
@@ -6824,9 +7630,12 @@ impl XdgAppHandler for SettingsApp {
                     self.shortcut_selected = 0;
                     self.shortcut_scroll.reset();
                     self.status = InlineStr::from_str_truncate(
-                        "Atajos restaurados (pulsa Aplicar para guardar)",
+                        "Teclas rápidas restauradas (pulsa Aplicar para guardar)",
                     );
                 }
+            }
+            if self.live_system {
+                self.apply_requested = true;
             }
             self.sync_shortcut_inputs();
             changed = true;
@@ -6895,8 +7704,11 @@ impl XdgAppHandler for SettingsApp {
         self.cfg.window_material = cfg.window_material;
         self.cfg.gtk_theme = cfg.gtk_theme;
         self.cfg.icon_theme = cfg.icon_theme;
+        self.cfg.wallpaper_png = cfg.wallpaper_png;
+        self.cfg.wallpaper_top = cfg.wallpaper_top;
+        self.cfg.wallpaper_bottom = cfg.wallpaper_bottom;
         self.icons.set_theme(cfg.icon_theme.as_str());
-        self.material = core_ui::materials::PreparedMaterial::cached(cfg).map(std::sync::Arc::new);
+        self.material_dirty = true;
         self.prepared_material = cfg.window_material;
         self.material_wallpaper = cfg.wallpaper_png;
         self.material_gradient = (cfg.wallpaper_top, cfg.wallpaper_bottom);
@@ -6920,7 +7732,18 @@ impl XdgAppHandler for SettingsApp {
     }
 
     fn next_timer_timeout(&self) -> Option<std::time::Duration> {
-        if self.apply_requested
+        if self.discovery_pending
+            || self.backlight_refresh_pending
+            || self.image_picker_pending.is_some()
+            || self.menu_icon_picker_pending
+            || self.mime_pending_add.is_some()
+            || self.mime_pending_delete.is_some()
+            || self.mime_cached_filter != self.mime_filter_input
+            || self.backlight_pending.is_some()
+            || self.autostart_pending.is_some()
+            || (!self.material_radius_drag
+                && self.preview_key != Some(background::PreviewKey::of(&self.cfg)))
+            || self.apply_requested
             || self.pending_shortcut_edit.is_some()
             || self.repaint_pending
             || (self.material_dirty && !self.material_radius_drag)
@@ -6945,21 +7768,7 @@ impl XdgAppHandler for SettingsApp {
     }
 
     fn on_timer_ready(&mut self) -> bool {
-        if self.material_dirty && !self.material_radius_drag {
-            if self.prepared_material.blur_radius != self.cfg.window_material.blur_radius
-                || self.material_wallpaper != self.cfg.wallpaper_png
-                || self.material_gradient != (self.cfg.wallpaper_top, self.cfg.wallpaper_bottom)
-                || (self.material.is_none() && self.cfg.window_material.kind.uses_texture())
-            {
-                self.material = core_ui::materials::PreparedMaterial::from_config(&self.cfg)
-                    .map(std::sync::Arc::new);
-            }
-            self.material_canvas_dirty = true;
-            self.prepared_material = self.cfg.window_material;
-            self.material_wallpaper = self.cfg.wallpaper_png;
-            self.material_gradient = (self.cfg.wallpaper_top, self.cfg.wallpaper_bottom);
-            self.material_dirty = false;
-        }
+        // Expensive preparation is submitted by poll_background, never by the timer.
         self.repaint_pending = false;
         for scroll in [
             &mut self.sidebar_scroll,
@@ -6986,7 +7795,12 @@ impl XdgAppHandler for SettingsApp {
         _theme: &Theme,
         bump: &Bump,
     ) -> bool {
-        if self.close_after_apply && !self.apply_busy {
+        if self.close_after_apply
+            && !self.apply_busy
+            && !self.autostart_busy
+            && self.autostart_pending.is_none()
+            && self.backlight_pending.is_none()
+        {
             return false;
         }
         let previous_page = (
@@ -6995,21 +7809,30 @@ impl XdgAppHandler for SettingsApp {
             self.search_query,
             self.cfg.theme,
         );
+        let mut capture_consumed = false;
         if self.capturing_shortcut {
             if input.key_escape {
                 self.capturing_shortcut = false;
+                capture_consumed = true;
                 self.status = InlineStr::from_str_truncate("Captura de atajo cancelada");
             } else if !input.captured_shortcut.is_empty() {
                 self.sc_combo_input = input.captured_shortcut;
                 self.capturing_shortcut = false;
-                if let Some(conf) = self.find_shortcut_conflict(
-                    self.sc_combo_input.as_str(),
-                    if self.shortcut_selected < self.shortcuts.len() {
-                        Some(self.shortcut_selected)
-                    } else {
-                        None
-                    },
-                ) {
+                capture_consumed = true;
+                let ignore_idx = match self.shortcut_editor {
+                    ShortcutEditorMode::Edit(idx) => Some(idx),
+                    ShortcutEditorMode::Add => None,
+                    ShortcutEditorMode::List => {
+                        if self.shortcut_selected < self.shortcuts.len() {
+                            Some(self.shortcut_selected)
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some(conf) =
+                    self.find_shortcut_conflict(self.sc_combo_input.as_str(), ignore_idx)
+                {
                     self.status.clear();
                     let _ = write!(
                         self.status,
@@ -7018,7 +7841,7 @@ impl XdgAppHandler for SettingsApp {
                         self.shortcuts[conf].comment.as_str()
                     );
                 } else {
-                    self.status = InlineStr::from_str_truncate("Atajo capturado");
+                    self.status = InlineStr::from_str_truncate("Tecla rápida capturada");
                 }
             }
         } else {
@@ -7028,6 +7851,12 @@ impl XdgAppHandler for SettingsApp {
                     self.search_focused = false;
                 } else if self.open_dropdown != ActiveDropdown::None {
                     self.open_dropdown = ActiveDropdown::None;
+                } else if self.view == ViewMode::Category(SettingsCategory::Shortcuts)
+                    && self.shortcut_editor != ShortcutEditorMode::List
+                {
+                    self.shortcut_editor = ShortcutEditorMode::List;
+                    self.capturing_shortcut = false;
+                    self.status = InlineStr::from_str_truncate("Edición cancelada");
                 } else if self.close_requested() {
                     return false;
                 }
@@ -7060,8 +7889,6 @@ impl XdgAppHandler for SettingsApp {
             self.appearance_scroll.reset();
         }
 
-        self.poll_wallpaper_picker();
-        self.poll_menu_icon_picker();
         let scrollbar_release = input.pointer_just_released
             && [
                 &self.sidebar_scroll,
@@ -7249,81 +8076,147 @@ impl XdgAppHandler for SettingsApp {
                         body_r.w - 28.0,
                         body_r.h - 48.0,
                     );
-                    match cat {
-                        SettingsCategory::Appearance => {
-                            self.draw_appearance_body(
-                                canvas,
-                                text,
-                                bg_input,
-                                &live_theme,
-                                bump,
-                                inner,
-                            );
-                        }
-                        SettingsCategory::Panel => {
-                            self.draw_panel_body(canvas, text, bg_input, &live_theme, bump, inner);
-                        }
-                        SettingsCategory::Input => {
-                            self.draw_input_body(canvas, text, bg_input, &live_theme, bump, inner);
-                        }
-                        SettingsCategory::Display => {
-                            self.draw_display_body(
-                                canvas,
-                                text,
-                                bg_input,
-                                &live_theme,
-                                bump,
-                                inner,
-                            );
-                        }
-                        SettingsCategory::Brightness => {
-                            self.draw_brightness_body(
-                                canvas,
-                                text,
-                                bg_input,
-                                &live_theme,
-                                bump,
-                                inner,
-                            );
-                        }
-                        SettingsCategory::Notify => {
-                            self.draw_notify_body(canvas, text, bg_input, &live_theme, bump, inner);
-                        }
-                        SettingsCategory::Shortcuts => {
-                            self.draw_shortcuts_body(
-                                canvas,
-                                text,
-                                bg_input,
-                                &live_theme,
-                                bump,
-                                inner,
-                            );
-                        }
-                        SettingsCategory::Power => {
-                            self.draw_power_body(canvas, text, bg_input, &live_theme, bump, inner);
-                        }
-                        SettingsCategory::Session => {
-                            self.draw_session_body(
-                                canvas,
-                                text,
-                                bg_input,
-                                &live_theme,
-                                bump,
-                                inner,
-                            );
-                        }
-                        SettingsCategory::Associations => {
-                            self.draw_associations_body(
-                                canvas,
-                                text,
-                                bg_input,
-                                &live_theme,
-                                bump,
-                                inner,
-                            );
-                        }
-                        SettingsCategory::Locale => {
-                            self.draw_locale_body(canvas, text, bg_input, &live_theme, bump, inner);
+                    if self.discovery_busy {
+                        canvas.draw_text(
+                            text,
+                            "Cargando opciones del sistema…",
+                            inner,
+                            live_theme.text_secondary,
+                            live_theme.font_size,
+                        );
+                    } else {
+                        match cat {
+                            SettingsCategory::Appearance => {
+                                self.draw_appearance_body(
+                                    canvas,
+                                    text,
+                                    bg_input,
+                                    &live_theme,
+                                    bump,
+                                    inner,
+                                );
+                            }
+                            SettingsCategory::Panel => {
+                                self.draw_panel_body(
+                                    canvas,
+                                    text,
+                                    bg_input,
+                                    &live_theme,
+                                    bump,
+                                    inner,
+                                );
+                            }
+                            SettingsCategory::Input => {
+                                self.draw_input_body(
+                                    canvas,
+                                    text,
+                                    bg_input,
+                                    &live_theme,
+                                    bump,
+                                    inner,
+                                );
+                            }
+                            SettingsCategory::Display => {
+                                self.draw_display_body(
+                                    canvas,
+                                    text,
+                                    bg_input,
+                                    &live_theme,
+                                    bump,
+                                    inner,
+                                );
+                            }
+                            SettingsCategory::Brightness => {
+                                self.draw_brightness_body(
+                                    canvas,
+                                    text,
+                                    bg_input,
+                                    &live_theme,
+                                    bump,
+                                    inner,
+                                );
+                            }
+                            SettingsCategory::Notify => {
+                                self.draw_notify_body(
+                                    canvas,
+                                    text,
+                                    bg_input,
+                                    &live_theme,
+                                    bump,
+                                    inner,
+                                );
+                            }
+                            SettingsCategory::Shortcuts => {
+                                let mut masked;
+                                let shortcut_input = if self.capturing_shortcut || capture_consumed
+                                {
+                                    masked = bg_input.clone();
+                                    masked.typed_text.clear();
+                                    masked.key_backspace = false;
+                                    masked.key_enter = false;
+                                    masked.key_escape = false;
+                                    masked.key_up = false;
+                                    masked.key_down = false;
+                                    masked.key_left = false;
+                                    masked.key_right = false;
+                                    masked.key_tab = false;
+                                    masked.key_space = false;
+                                    masked.key_delete = false;
+                                    masked.key_f2 = false;
+                                    masked.captured_shortcut.clear();
+                                    &masked
+                                } else {
+                                    bg_input
+                                };
+                                self.draw_shortcuts_body(
+                                    canvas,
+                                    text,
+                                    shortcut_input,
+                                    &live_theme,
+                                    bump,
+                                    inner,
+                                );
+                            }
+                            SettingsCategory::Power => {
+                                self.draw_power_body(
+                                    canvas,
+                                    text,
+                                    bg_input,
+                                    &live_theme,
+                                    bump,
+                                    inner,
+                                );
+                            }
+                            SettingsCategory::Session => {
+                                self.draw_session_body(
+                                    canvas,
+                                    text,
+                                    bg_input,
+                                    &live_theme,
+                                    bump,
+                                    inner,
+                                );
+                            }
+                            SettingsCategory::Associations => {
+                                self.draw_associations_body(
+                                    canvas,
+                                    text,
+                                    bg_input,
+                                    &live_theme,
+                                    bump,
+                                    inner,
+                                );
+                            }
+                            SettingsCategory::Locale => {
+                                self.draw_locale_body(
+                                    canvas,
+                                    text,
+                                    bg_input,
+                                    &live_theme,
+                                    bump,
+                                    inner,
+                                );
+                            }
                         }
                     }
                 }
@@ -7347,12 +8240,26 @@ impl XdgAppHandler for SettingsApp {
             label: "Aplicar",
             variant: ButtonVariant::Accent,
             focused: false,
-            disabled: self.apply_requested || self.apply_busy || self.close_after_apply,
+            disabled: self.discovery_busy
+                || self.apply_requested
+                || self.apply_busy
+                || self.close_after_apply,
         })
         .show(canvas, text, bg_input, &live_theme);
         if apply_res.clicked {
-            self.apply_requested = true;
-            self.status = InlineStr::from_str_truncate("Aplicando cambios…");
+            let can_apply = if self.view == ViewMode::Category(SettingsCategory::Shortcuts)
+                && self.shortcut_editor != ShortcutEditorMode::List
+                && !self.sc_combo_input.is_empty()
+                && !self.sc_cmd_input.is_empty()
+            {
+                self.commit_shortcut_draft()
+            } else {
+                true
+            };
+            if can_apply {
+                self.apply_requested = true;
+                self.status = InlineStr::from_str_truncate("Aplicando cambios…");
+            }
         }
         let close_res =
             ButtonWidget::new(close_r, "Cerrar").show(canvas, text, bg_input, &live_theme);
@@ -7394,6 +8301,12 @@ impl XdgAppHandler for SettingsApp {
             }
         }
         if previous_page.0 != self.view
+            && previous_page.0 == ViewMode::Category(SettingsCategory::Shortcuts)
+        {
+            self.shortcut_editor = ShortcutEditorMode::List;
+            self.capturing_shortcut = false;
+        }
+        if previous_page.0 != self.view
             && (previous_page.0 == ViewMode::Category(SettingsCategory::Appearance)
                 || self.view == ViewMode::Category(SettingsCategory::Appearance))
         {
@@ -7422,7 +8335,9 @@ fn parse_tab_arg(raw: &str) -> ViewMode {
         "display" | "monitor" | "pantalla" => ViewMode::Category(SettingsCategory::Display),
         "brightness" | "brillo" | "backlight" => ViewMode::Category(SettingsCategory::Brightness),
         "notify" | "notifications" => ViewMode::Category(SettingsCategory::Notify),
-        "shortcuts" | "atajos" => ViewMode::Category(SettingsCategory::Shortcuts),
+        "shortcuts" | "shortcut-keys" | "atajos" | "teclas" | "teclas-rapidas" => {
+            ViewMode::Category(SettingsCategory::Shortcuts)
+        }
         "power" | "energia" => ViewMode::Category(SettingsCategory::Power),
         "session" | "autostart" | "autoarranque" => ViewMode::Category(SettingsCategory::Session),
         "associations" | "mime" | "file-associations" => {
@@ -7527,6 +8442,38 @@ pub fn run_main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mime_filter_includes_results_beyond_128_and_updates_after_edits() {
+        let mut app = SettingsApp::new(
+            ArenaConfig::default(),
+            ViewMode::Category(SettingsCategory::Associations),
+            false,
+        );
+        app.mime_rows.clear();
+        for index in 0..512 {
+            let mut mime = InlineStr::new();
+            let _ = write!(mime, "application/example-{index}");
+            app.mime_rows.push(MimeAssocItem {
+                mime,
+                label: mime,
+                desktop_app: InlineStr::new(),
+                added_apps: InlineStr::new(),
+            });
+        }
+        assert!(app.poll_settings_workers());
+        assert_eq!(app.mime_indices.len(), 512);
+        app.mime_filter_input = InlineStr::from_str_truncate("example-511");
+        assert!(app.poll_settings_workers());
+        assert_eq!(app.mime_indices, [511]);
+        assert!(!app.poll_settings_workers());
+        app.mime_pending_delete = Some(511);
+        assert!(app.poll_settings_workers());
+        assert!(app.mime_indices.is_empty());
+        app.mime_pending_add = Some(InlineStr::from_str_truncate("application/example-511"));
+        assert!(app.poll_settings_workers());
+        assert_eq!(app.mime_indices, [0]);
+    }
 
     #[test]
     fn shortcut_idle_has_no_timer_or_background_redraw_and_close_is_nonblocking() {
@@ -7685,16 +8632,80 @@ mod tests {
             ViewMode::Category(SettingsCategory::Shortcuts),
             false,
         );
+        app.shortcut_editor = ShortcutEditorMode::Add;
+        app.focus_field = 0;
         app.capturing_shortcut = true;
         let mut arena = CycleArena::new();
         let mut canvas = SurfaceCanvas::new(WIN_W, WIN_H).unwrap();
         let mut text = TextEngine::new();
         let theme = Theme::lxqt_dark();
         let mut input = InputState::new();
-        input.captured_shortcut = InlineStr::from_str_truncate("Control+Alt+T");
+        input.captured_shortcut = InlineStr::from_str_truncate("Super+E");
+        input.typed_text = InlineStr::from_str_truncate("e");
         assert!(arena.scope(|bump| app.frame(&mut canvas, &mut text, &input, &theme, bump)));
         assert!(!app.capturing_shortcut);
-        assert_eq!(app.sc_combo_input.as_str(), "Control+Alt+T");
+        assert_eq!(app.sc_combo_input.as_str(), "Super+E");
+    }
+
+    #[test]
+    fn shortcuts_category_uses_spanish_shortcut_keys_and_matches_search() {
+        let cat = SettingsCategory::Shortcuts;
+        assert_eq!(cat.label(), "Teclas de acceso rápido");
+        assert_eq!(parse_tab_arg("shortcut-keys"), ViewMode::Category(cat));
+        assert_eq!(parse_tab_arg("teclas-rapidas"), ViewMode::Category(cat));
+        for query in [
+            "shortcut",
+            "shortcut keys",
+            "teclas",
+            "acceso rapido",
+            "atajos",
+        ] {
+            assert!(
+                settings_search_matches(cat.label(), query)
+                    || settings_search_matches(cat.subtitle(), query)
+                    || settings_search_matches(cat.search_keywords(), query),
+                "expected search query {query:?} to match Shortcuts"
+            );
+        }
+    }
+
+    #[test]
+    fn shortcut_editor_add_edit_toggle_and_conflict() {
+        let mut app = SettingsApp::new(
+            ArenaConfig::default(),
+            ViewMode::Category(SettingsCategory::Shortcuts),
+            false,
+        );
+        app.shortcuts = default_shortcuts();
+        let original_first = app.shortcuts[0];
+        let initial_len = app.shortcuts.len();
+
+        // Add mode must not overwrite the selected row and must queue an add.
+        app.shortcut_selected = 0;
+        app.shortcut_editor = ShortcutEditorMode::Add;
+        app.sc_combo_input = InlineStr::from_str_truncate("Super+F8");
+        app.sc_comment_input = InlineStr::from_str_truncate("Mi acción");
+        app.sc_cmd_input = InlineStr::from_str_truncate("rx-terminal");
+        app.sc_is_dbus = false;
+        app.sc_enabled = true;
+        assert!(app.commit_shortcut_draft());
+        assert_eq!(app.shortcut_editor, ShortcutEditorMode::List);
+        assert!(app.poll_background());
+        assert_eq!(app.shortcuts.len(), initial_len + 1);
+        assert_eq!(app.shortcuts[0], original_first);
+
+        // Edit mode updates in-place and blocks conflicts with other rows.
+        app.shortcut_editor = ShortcutEditorMode::Edit(initial_len);
+        app.sc_combo_input = original_first.combo;
+        assert!(!app.commit_shortcut_draft());
+        assert_eq!(app.shortcut_editor, ShortcutEditorMode::Edit(initial_len));
+
+        app.sc_combo_input = InlineStr::from_str_truncate("Super+F9");
+        app.sc_enabled = false;
+        assert!(app.commit_shortcut_draft());
+        assert_eq!(app.shortcut_editor, ShortcutEditorMode::List);
+        assert_eq!(app.shortcuts[initial_len].combo.as_str(), "Super+F9");
+        assert!(!app.shortcuts[initial_len].enabled);
     }
 
     #[test]
@@ -8160,7 +9171,7 @@ mod tests {
         input.pointer_just_released = true;
         assert!(arena.scope(|bump| app.frame(&mut canvas, &mut text, &input, &theme, bump)));
         assert_eq!(app.appearance_tab, 7);
-        assert_eq!(&APPEARANCE_ORDER[6..], &[9, 10, 4, 8, 7]);
+        assert_eq!(&APPEARANCE_ORDER[6..], &[9, 10, 4, 8, 7, 11]);
         assert_eq!(APPEARANCE_TABS[7], "Adicionales");
         input.pointer_pos = (300.0, 450.0);
         assert!(arena.scope(|bump| app.frame(&mut canvas, &mut text, &input, &theme, bump)));

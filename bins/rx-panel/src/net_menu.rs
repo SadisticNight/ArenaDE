@@ -4,12 +4,13 @@
 
 use super::{spawn_sibling_args, PopupCommand, PopupGravity, PopupRequest};
 use core_arena::{ArenaVec, Bump, InlineStr};
+use core_ui::wayland::WakeHandle;
 use core_ui::{
     ColorRgba, IconCache, InputState, RectWidget, SurfaceCanvas, TextAlign, TextEngine, Theme,
     UiRect,
 };
 use std::collections::HashMap;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, OnceLock};
 use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
@@ -208,6 +209,7 @@ pub struct NetMenu {
     selected_idx: Option<usize>,
     tx: Option<mpsc::SyncSender<Action>>,
     rx: Option<mpsc::Receiver<Snapshot>>,
+    waker: Arc<OnceLock<WakeHandle>>,
     icons: [InlineStr<192>; 15],
 }
 
@@ -232,10 +234,12 @@ impl NetMenu {
             };
             InlineStr::from_str_truncate(&path.canonicalize().unwrap_or(path).to_string_lossy())
         });
+        let waker = Arc::new(OnceLock::<WakeHandle>::new());
+        let worker_waker = waker.clone();
         let (tx, rx) = if live {
             let (tx, actions) = mpsc::sync_channel(8);
             let (updates, rx) = mpsc::sync_channel(1);
-            std::thread::spawn(move || worker(actions, updates));
+            std::thread::spawn(move || worker(actions, updates, worker_waker));
             let _ = tx.try_send(Action::Refresh);
             (Some(tx), Some(rx))
         } else {
@@ -251,8 +255,13 @@ impl NetMenu {
             selected_idx: None,
             tx,
             rx,
+            waker,
             icons,
         }
+    }
+
+    pub fn set_waker(&self, waker: WakeHandle) {
+        let _ = self.waker.set(waker);
     }
 
     pub fn open(&mut self, mode: Mode) {
@@ -1139,7 +1148,11 @@ fn map_u32(map: &HashMap<String, OwnedValue>, key: &str, default: u32) -> u32 {
         .unwrap_or(default)
 }
 
-fn worker(actions: mpsc::Receiver<Action>, updates: mpsc::SyncSender<Snapshot>) {
+fn worker(
+    actions: mpsc::Receiver<Action>,
+    updates: mpsc::SyncSender<Snapshot>,
+    waker: Arc<OnceLock<WakeHandle>>,
+) {
     let Ok(conn) = Connection::system() else {
         return;
     };
@@ -1216,6 +1229,9 @@ fn worker(actions: mpsc::Receiver<Action>, updates: mpsc::SyncSender<Snapshot>) 
         }
         let snap = read_snapshot(&conn);
         let _ = updates.try_send(snap);
+        if let Some(w) = waker.get() {
+            w.wake();
+        }
     }
 }
 

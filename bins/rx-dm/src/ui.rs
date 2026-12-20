@@ -2,21 +2,19 @@
 
 //! Renderizador de la interfaz estilo LightDM (layout Kali) sobre el framebuffer de salvapantallas.
 
+use core::fmt::Write as _;
+use core_arena::{Bump, CycleArena, InlineStr};
 use core_ui::lock_appearance::{LockAppearance, LockColor};
-use core_ui::{ArenaConfig, Theme};
+use core_ui::{ArenaConfig, ColorRgba, LocalTimezone, TextEngine, Theme, UiRect};
 
 use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::Path;
-use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::core::{
     avatar_artwork_directory, resolve_avatar_candidates, ActiveMenu, Framebuffer, KruelConfig,
     LockState, PowerAction,
-};
-use cosmic_text::{
-    Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache,
 };
 use tiny_skia::{
     Color, FillRule, FilterQuality, Mask, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke,
@@ -42,28 +40,60 @@ pub enum UiClickAction {
     Power(PowerAction),
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct BarCacheKey {
+    width: u32,
+    clock: InlineStr<32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CardCacheKey {
+    pass_chars: usize,
+    pass_selected: bool,
+    error_msg: Option<&'static str>,
+    authenticating: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MenuCacheKey {
+    active_menu: ActiveMenu,
+    selected_session: usize,
+    sessions_len: usize,
+    fb_height: u32,
+}
+
 pub struct GreeterUi {
-    font_system: FontSystem,
-    swash_cache: SwashCache,
+    text_engine: TextEngine,
+    tz: LocalTimezone,
     bar_pixmap: Option<Pixmap>,
+    bar_cache_key: Option<BarCacheKey>,
+    cached_bar_layout: (f32, f32, f32),
     card_pixmap: Option<Pixmap>,
+    card_cache_key: Option<CardCacheKey>,
     appearance: LockAppearance,
     theme: Theme,
     menu_pixmap: Option<Pixmap>,
+    menu_cache_key: Option<MenuCacheKey>,
     avatar_pixmap: Option<Pixmap>,
     config: KruelConfig,
-    hostname: String,
-    cached_clock: String,
-    last_clock_update: Option<Instant>,
+    hostname: InlineStr<64>,
+    cached_clock: InlineStr<32>,
+    #[cfg(test)]
+    bar_redraws: usize,
+    #[cfg(test)]
+    card_redraws: usize,
+    #[cfg(test)]
+    menu_redraws: usize,
 }
 
 impl GreeterUi {
     pub fn new(appearance: ArenaConfig, username: &str) -> Self {
-        let hostname = fs::read_to_string("/etc/hostname")
+        let hostname_str = fs::read_to_string("/etc/hostname")
             .map(|s| s.trim().to_string())
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "localhost".to_string());
+        let hostname = InlineStr::from_str_truncate(&hostname_str);
 
         let config = KruelConfig::load();
         let logo = appearance.lock_appearance.logo.as_str().trim();
@@ -76,18 +106,27 @@ impl GreeterUi {
                 })
         });
         let mut ui = Self {
-            font_system: FontSystem::new(),
-            swash_cache: SwashCache::new(),
+            text_engine: TextEngine::new(),
+            tz: LocalTimezone::load_system(),
             bar_pixmap: None,
+            bar_cache_key: None,
+            cached_bar_layout: (100.0, 130.0, 160.0),
             card_pixmap: None,
+            card_cache_key: None,
             appearance: appearance.lock_appearance,
             theme: appearance.theme,
             menu_pixmap: None,
+            menu_cache_key: None,
             avatar_pixmap,
             config,
             hostname,
-            cached_clock: String::new(),
-            last_clock_update: None,
+            cached_clock: InlineStr::new(),
+            #[cfg(test)]
+            bar_redraws: 0,
+            #[cfg(test)]
+            card_redraws: 0,
+            #[cfg(test)]
+            menu_redraws: 0,
         };
         ui.refresh_clock();
         ui
@@ -97,35 +136,48 @@ impl GreeterUi {
         self.config.show_prompt_on_start
     }
 
-    fn refresh_clock(&mut self) {
-        let should_update = self
-            .last_clock_update
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(10));
-        if !should_update {
-            return;
-        }
-        self.last_clock_update = Some(Instant::now());
-        if let Ok(out) = Command::new("date").arg("+%d %b, %H:%M").output() {
-            if out.status.success() {
-                let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !text.is_empty() {
-                    self.cached_clock = text;
-                    return;
-                }
-            }
-        }
-        if self.cached_clock.is_empty() {
-            self.cached_clock = "--:--".to_string();
+    pub fn refresh_clock(&mut self) -> bool {
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let formatted = format_clock_at(&self.tz, now_secs);
+        if formatted != self.cached_clock {
+            self.cached_clock = formatted;
+            true
+        } else {
+            false
         }
     }
 
+    pub fn next_clock_update_delay(&self) -> Duration {
+        let (_, _, sec) = self.tz.now_local_hms();
+        Duration::from_secs(u64::from(60u8.saturating_sub(sec)).max(1))
+    }
+
     fn top_bar_right_layout(&mut self, fb_width: u32) -> (f32, f32, f32) {
-        let right_text = format!("{}   {}", self.config.keyboard_layout, self.cached_clock);
-        let text_w = measure_text(&mut self.font_system, &right_text, 13.0);
+        if self
+            .bar_cache_key
+            .as_ref()
+            .is_some_and(|k| k.width == fb_width && k.clock == self.cached_clock)
+        {
+            return self.cached_bar_layout;
+        }
+        let mut right_text: InlineStr<96> = InlineStr::new();
+        let _ = write!(
+            right_text,
+            "{}   {}",
+            self.config.keyboard_layout,
+            self.cached_clock.as_str()
+        );
+        let text_w = self
+            .text_engine
+            .measure_text_width(right_text.as_str(), 13.0, 13.0 * 1.25, false);
         let power_x = (fb_width as f32 - POWER_BTN_W - 6.0).max(160.0);
         let text_x = (power_x - text_w - 10.0).max(130.0);
         let session_x = (text_x - SESSION_BTN_W - 8.0).max(100.0);
-        (session_x, text_x, power_x)
+        self.cached_bar_layout = (session_x, text_x, power_x);
+        self.cached_bar_layout
     }
 
     /// Procesa un clic izquierdo del ratón en coordenadas del framebuffer.
@@ -233,124 +285,144 @@ impl GreeterUi {
     }
 
     /// Dibuja la barra superior, tarjeta estilo LightDM y menús desplegables.
-    pub fn draw_overlay(&mut self, fb: &mut Framebuffer<'_>, state: &LockState) {
+    pub fn draw_overlay(&mut self, fb: &mut Framebuffer<'_>, state: &LockState, bump: &Bump) {
         if !state.show_prompt {
             return;
         }
 
         self.refresh_clock();
-        self.draw_top_bar(fb);
+        self.draw_top_bar(fb, bump);
         self.draw_login_card(fb, state);
         if state.active_menu != ActiveMenu::None {
-            self.draw_dropdown_menu(fb, state);
+            self.draw_dropdown_menu(fb, state, bump);
         }
     }
 
-    fn draw_top_bar(&mut self, fb: &mut Framebuffer<'_>) {
+    fn draw_top_bar(&mut self, fb: &mut Framebuffer<'_>, bump: &Bump) {
         if fb.width < 120 || fb.height < TOP_BAR_H {
             return;
         }
 
-        let (session_x, text_x, power_x) = self.top_bar_right_layout(fb.width);
+        let key = BarCacheKey {
+            width: fb.width,
+            clock: self.cached_clock,
+        };
         let needs_alloc = self
             .bar_pixmap
             .as_ref()
             .is_none_or(|p| p.width() != fb.width || p.height() != TOP_BAR_H);
-        if needs_alloc {
-            self.bar_pixmap = Pixmap::new(fb.width, TOP_BAR_H);
-        }
-        let color = |entry| self.appearance.color(entry, &self.theme);
-        let Some(pixmap) = self.bar_pixmap.as_mut() else {
-            return;
-        };
+        let needs_redraw = needs_alloc || self.bar_cache_key.as_ref() != Some(&key);
 
-        pixmap.fill(color(LockColor::Bar).to_tiny_skia());
-        draw_rect(
-            pixmap,
-            0.0,
-            (TOP_BAR_H - 1) as f32,
-            fb.width as f32,
-            1.0,
-            Color::from_rgba8(46, 52, 64, 255),
-        );
+        if needs_redraw {
+            let (session_x, text_x, power_x) = self.top_bar_right_layout(fb.width);
+            if needs_alloc {
+                self.bar_pixmap = Pixmap::new(fb.width, TOP_BAR_H);
+            }
+            let color = |entry| self.appearance.color(entry, &self.theme);
+            let right_text = CycleArena::alloc_fmt(
+                bump,
+                format_args!(
+                    "{}   {}",
+                    self.config.keyboard_layout,
+                    self.cached_clock.as_str()
+                ),
+            );
+            let Some(pixmap) = self.bar_pixmap.as_mut() else {
+                return;
+            };
 
-        draw_text_at(
-            &mut self.font_system,
-            &mut self.swash_cache,
-            pixmap,
-            &self.hostname,
-            12.0,
-            5.0,
-            13.0,
-            color(LockColor::BarText).to_cosmic(),
-        );
-
-        let right_text = format!("{}   {}", self.config.keyboard_layout, self.cached_clock);
-
-        // Botón selector de sesión (≡).
-        draw_rounded_rect(
-            pixmap,
-            session_x,
-            3.0,
-            SESSION_BTN_W,
-            20.0,
-            3.0,
-            color(LockColor::BarButton).to_tiny_skia(),
-        );
-        for row in 0..3 {
+            pixmap.fill(color(LockColor::Bar).to_tiny_skia());
             draw_rect(
                 pixmap,
-                session_x + 7.0,
-                8.0 + row as f32 * 4.0,
-                14.0,
-                1.6,
+                0.0,
+                (TOP_BAR_H - 1) as f32,
+                fb.width as f32,
+                1.0,
+                Color::from_rgba8(46, 52, 64, 255),
+            );
+
+            draw_text_at(
+                &mut self.text_engine,
+                pixmap,
+                self.hostname.as_str(),
+                12.0,
+                5.0,
+                13.0,
+                color(LockColor::BarText),
+            );
+
+            // Botón selector de sesión (≡).
+            draw_rounded_rect(
+                pixmap,
+                session_x,
+                3.0,
+                SESSION_BTN_W,
+                20.0,
+                3.0,
+                color(LockColor::BarButton).to_tiny_skia(),
+            );
+            for row in 0..3 {
+                draw_rect(
+                    pixmap,
+                    session_x + 7.0,
+                    8.0 + row as f32 * 4.0,
+                    14.0,
+                    1.6,
+                    color(LockColor::BarText).to_tiny_skia(),
+                );
+            }
+
+            // Teclado + reloj.
+            draw_text_at(
+                &mut self.text_engine,
+                pixmap,
+                right_text,
+                text_x,
+                5.0,
+                13.0,
+                color(LockColor::BarText),
+            );
+
+            // Botón energía (⏻).
+            draw_rounded_rect(
+                pixmap,
+                power_x,
+                3.0,
+                POWER_BTN_W,
+                20.0,
+                3.0,
+                color(LockColor::BarButton).to_tiny_skia(),
+            );
+            let pcx = power_x + POWER_BTN_W * 0.5;
+            draw_circle_stroke(
+                pixmap,
+                pcx,
+                13.5,
+                5.2,
                 color(LockColor::BarText).to_tiny_skia(),
             );
+            draw_rect(
+                pixmap,
+                pcx - 0.9,
+                6.5,
+                1.8,
+                6.0,
+                color(LockColor::BarText).to_tiny_skia(),
+            );
+
+            self.bar_cache_key = Some(key);
+            #[cfg(test)]
+            {
+                self.bar_redraws += 1;
+            }
         }
 
-        // Teclado + reloj.
-        draw_text_at(
-            &mut self.font_system,
-            &mut self.swash_cache,
-            pixmap,
-            &right_text,
-            text_x,
-            5.0,
-            13.0,
-            color(LockColor::BarText).to_cosmic(),
-        );
-
-        // Botón energía (⏻).
-        draw_rounded_rect(
-            pixmap,
-            power_x,
-            3.0,
-            POWER_BTN_W,
-            20.0,
-            3.0,
-            color(LockColor::BarButton).to_tiny_skia(),
-        );
-        let pcx = power_x + POWER_BTN_W * 0.5;
-        draw_circle_stroke(
-            pixmap,
-            pcx,
-            13.5,
-            5.2,
-            color(LockColor::BarText).to_tiny_skia(),
-        );
-        draw_rect(
-            pixmap,
-            pcx - 0.9,
-            6.5,
-            1.8,
-            6.0,
-            color(LockColor::BarText).to_tiny_skia(),
-        );
-
-        blit_pixmap_alpha(fb, pixmap, 0, 0);
+        if let Some(pixmap) = &self.bar_pixmap {
+            blit_pixmap_alpha(fb, pixmap, 0, 0);
+        }
     }
 
-    fn draw_dropdown_menu(&mut self, fb: &mut Framebuffer<'_>, state: &LockState) {
+    fn draw_dropdown_menu(&mut self, fb: &mut Framebuffer<'_>, state: &LockState, bump: &Bump) {
         let item_count = match state.active_menu {
             ActiveMenu::Session => state.sessions.len().max(1),
             ActiveMenu::Power => 3,
@@ -362,109 +434,125 @@ impl GreeterUi {
             return;
         }
 
+        let key = MenuCacheKey {
+            active_menu: state.active_menu,
+            selected_session: state.selected_session,
+            sessions_len: state.sessions.len(),
+            fb_height: fb.height,
+        };
         let needs_alloc = self
             .menu_pixmap
             .as_ref()
             .is_none_or(|p| p.width() != MENU_W || p.height() != menu_h);
-        if needs_alloc {
-            self.menu_pixmap = Pixmap::new(MENU_W, menu_h);
-        }
-        let color = |entry| self.appearance.color(entry, &self.theme);
-        let Some(pixmap) = self.menu_pixmap.as_mut() else {
-            return;
-        };
-        pixmap.fill(Color::TRANSPARENT);
+        let needs_redraw = needs_alloc || self.menu_cache_key != Some(key);
 
-        draw_rounded_rect(
-            pixmap,
-            0.0,
-            0.0,
-            MENU_W as f32,
-            menu_h as f32,
-            5.0,
-            color(LockColor::Menu).to_tiny_skia(),
-        );
-        draw_rounded_rect_stroke(
-            pixmap,
-            0.5,
-            0.5,
-            MENU_W as f32 - 1.0,
-            menu_h as f32 - 1.0,
-            5.0,
-            Color::from_rgba8(58, 66, 80, 255),
-        );
+        if needs_redraw {
+            if needs_alloc {
+                self.menu_pixmap = Pixmap::new(MENU_W, menu_h);
+            }
+            let color = |entry| self.appearance.color(entry, &self.theme);
+            let Some(pixmap) = self.menu_pixmap.as_mut() else {
+                return;
+            };
+            pixmap.fill(Color::TRANSPARENT);
 
-        match state.active_menu {
-            ActiveMenu::Session => {
-                if state.sessions.is_empty() {
-                    draw_text_at(
-                        &mut self.font_system,
-                        &mut self.swash_cache,
-                        pixmap,
-                        "Sin sesiones detectadas",
-                        12.0,
-                        10.0,
-                        13.0,
-                        color(LockColor::BarText).to_cosmic(),
-                    );
-                } else {
-                    for (idx, sess) in state.sessions.iter().enumerate() {
-                        let y = 4.0 + idx as f32 * MENU_ITEM_H as f32;
-                        if y + MENU_ITEM_H as f32 > menu_h as f32 {
-                            break;
-                        }
-                        if idx == state.selected_session {
-                            draw_rounded_rect(
+            draw_rounded_rect(
+                pixmap,
+                0.0,
+                0.0,
+                MENU_W as f32,
+                menu_h as f32,
+                5.0,
+                color(LockColor::Menu).to_tiny_skia(),
+            );
+            draw_rounded_rect_stroke(
+                pixmap,
+                0.5,
+                0.5,
+                MENU_W as f32 - 1.0,
+                menu_h as f32 - 1.0,
+                5.0,
+                Color::from_rgba8(58, 66, 80, 255),
+            );
+
+            match state.active_menu {
+                ActiveMenu::Session => {
+                    if state.sessions.is_empty() {
+                        draw_text_at(
+                            &mut self.text_engine,
+                            pixmap,
+                            "Sin sesiones detectadas",
+                            12.0,
+                            10.0,
+                            13.0,
+                            color(LockColor::BarText),
+                        );
+                    } else {
+                        for (idx, sess) in state.sessions.iter().enumerate() {
+                            let y = 4.0 + idx as f32 * MENU_ITEM_H as f32;
+                            if y + MENU_ITEM_H as f32 > menu_h as f32 {
+                                break;
+                            }
+                            if idx == state.selected_session {
+                                draw_rounded_rect(
+                                    pixmap,
+                                    4.0,
+                                    y,
+                                    MENU_W as f32 - 8.0,
+                                    MENU_ITEM_H as f32 - 2.0,
+                                    4.0,
+                                    color(LockColor::BarButton).to_tiny_skia(),
+                                );
+                            }
+                            let prefix = if idx == state.selected_session {
+                                "● "
+                            } else {
+                                "  "
+                            };
+                            let label =
+                                CycleArena::alloc_fmt(bump, format_args!("{prefix}{}", sess.name));
+                            draw_text_at(
+                                &mut self.text_engine,
                                 pixmap,
-                                4.0,
-                                y,
-                                MENU_W as f32 - 8.0,
-                                MENU_ITEM_H as f32 - 2.0,
-                                4.0,
-                                color(LockColor::BarButton).to_tiny_skia(),
+                                label,
+                                10.0,
+                                y + 6.0,
+                                13.0,
+                                color(LockColor::BarText),
                             );
                         }
-                        let prefix = if idx == state.selected_session {
-                            "● "
-                        } else {
-                            "  "
-                        };
-                        let label = format!("{prefix}{}", sess.name);
+                    }
+                }
+                ActiveMenu::Power => {
+                    let items = ["Suspender", "Reiniciar", "Apagar"];
+                    for (idx, label) in items.iter().enumerate() {
+                        let y = 4.0 + idx as f32 * MENU_ITEM_H as f32;
                         draw_text_at(
-                            &mut self.font_system,
-                            &mut self.swash_cache,
+                            &mut self.text_engine,
                             pixmap,
-                            &label,
-                            10.0,
+                            label,
+                            14.0,
                             y + 6.0,
                             13.0,
-                            color(LockColor::BarText).to_cosmic(),
+                            color(LockColor::BarText),
                         );
                     }
                 }
+                ActiveMenu::None => {}
             }
-            ActiveMenu::Power => {
-                let items = ["Suspender", "Reiniciar", "Apagar"];
-                for (idx, label) in items.iter().enumerate() {
-                    let y = 4.0 + idx as f32 * MENU_ITEM_H as f32;
-                    draw_text_at(
-                        &mut self.font_system,
-                        &mut self.swash_cache,
-                        pixmap,
-                        label,
-                        14.0,
-                        y + 6.0,
-                        13.0,
-                        color(LockColor::BarText).to_cosmic(),
-                    );
-                }
+
+            self.menu_cache_key = Some(key);
+            #[cfg(test)]
+            {
+                self.menu_redraws += 1;
             }
-            ActiveMenu::None => {}
         }
 
-        let origin_x = (fb.width - MENU_W - 8) as usize;
-        let origin_y = (TOP_BAR_H + 2) as usize;
-        blit_pixmap_alpha(fb, pixmap, origin_x, origin_y);
+        if let Some(pixmap) = &self.menu_pixmap {
+            let origin_x = (fb.width - MENU_W - 8) as usize;
+            let origin_y = (TOP_BAR_H + 2) as usize;
+            blit_pixmap_alpha(fb, pixmap, origin_x, origin_y);
+        }
     }
 
     fn draw_login_card(&mut self, fb: &mut Framebuffer<'_>, state: &LockState) {
@@ -472,212 +560,236 @@ impl GreeterUi {
             return;
         }
 
+        let pass_chars = state.password.chars().count().min(28);
+        let key = CardCacheKey {
+            pass_chars,
+            pass_selected: state.password_selected,
+            error_msg: state.error_msg,
+            authenticating: state.authenticating,
+        };
         let needs_alloc = self
             .card_pixmap
             .as_ref()
             .is_none_or(|p| p.width() != CARD_W || p.height() != CARD_H);
-        if needs_alloc {
-            self.card_pixmap = Pixmap::new(CARD_W, CARD_H);
-        }
-        let color = |entry| self.appearance.color(entry, &self.theme);
-        let Some(pixmap) = self.card_pixmap.as_mut() else {
-            return;
-        };
-        pixmap.fill(Color::TRANSPARENT);
+        let needs_redraw = needs_alloc || self.card_cache_key != Some(key);
 
-        draw_rounded_rect(
-            pixmap,
-            0.0,
-            0.0,
-            CARD_W as f32,
-            CARD_H as f32,
-            6.0,
-            color(LockColor::Card).to_tiny_skia(),
-        );
-        draw_rounded_rect_stroke(
-            pixmap,
-            0.5,
-            0.5,
-            CARD_W as f32 - 1.0,
-            CARD_H as f32 - 1.0,
-            6.0,
-            Color::from_rgba8(56, 64, 78, 255),
-        );
+        if needs_redraw {
+            if needs_alloc {
+                self.card_pixmap = Pixmap::new(CARD_W, CARD_H);
+            }
+            let color = |entry| self.appearance.color(entry, &self.theme);
+            let Some(pixmap) = self.card_pixmap.as_mut() else {
+                return;
+            };
+            pixmap.fill(Color::TRANSPARENT);
 
-        if let Some(avatar) = &self.avatar_pixmap {
-            pixmap.draw_pixmap(
-                AVATAR_X,
-                AVATAR_Y,
-                avatar.as_ref(),
-                &PixmapPaint::default(),
-                Transform::identity(),
-                None,
-            );
-        } else {
-            let avatar_radius = AVATAR_SIZE as f32 * 0.5;
-            draw_circle(
-                pixmap,
-                AVATAR_X as f32 + avatar_radius,
-                AVATAR_Y as f32 + avatar_radius,
-                avatar_radius,
-                Color::from_rgba8(37, 118, 235, 255),
-            );
-            let initial = state
-                .username
-                .chars()
-                .next()
-                .unwrap_or('U')
-                .to_ascii_uppercase()
-                .to_string();
-            draw_text_at(
-                &mut self.font_system,
-                &mut self.swash_cache,
-                pixmap,
-                &initial,
-                56.0,
-                57.0,
-                24.0,
-                TextColor::rgb(245, 248, 255),
-            );
-        }
-
-        draw_rounded_rect(
-            pixmap,
-            116.0,
-            40.0,
-            256.0,
-            30.0,
-            3.0,
-            color(LockColor::User).to_tiny_skia(),
-        );
-        draw_rounded_rect_stroke(
-            pixmap,
-            116.0,
-            40.0,
-            256.0,
-            30.0,
-            3.0,
-            Color::from_rgba8(62, 70, 86, 255),
-        );
-        draw_text_at(
-            &mut self.font_system,
-            &mut self.swash_cache,
-            pixmap,
-            &state.username,
-            126.0,
-            46.0,
-            14.0,
-            color(LockColor::CardText).to_cosmic(),
-        );
-
-        draw_rounded_rect(
-            pixmap,
-            116.0,
-            80.0,
-            256.0,
-            30.0,
-            3.0,
-            color(LockColor::Password).to_tiny_skia(),
-        );
-        draw_rounded_rect_stroke(
-            pixmap,
-            116.0,
-            80.0,
-            256.0,
-            30.0,
-            3.0,
-            Color::from_rgba8(59, 130, 246, 210),
-        );
-        const MASK: &str = "••••••••••••••••••••••••••••";
-        let masked = &MASK[..state.password.chars().count().min(28) * '•'.len_utf8()];
-        let pass_display = if masked.is_empty() { "|" } else { masked };
-        if state.password_selected {
             draw_rounded_rect(
                 pixmap,
-                120.0,
-                83.0,
-                248.0,
-                24.0,
-                2.0,
-                color(LockColor::Selection).to_tiny_skia(),
+                0.0,
+                0.0,
+                CARD_W as f32,
+                CARD_H as f32,
+                6.0,
+                color(LockColor::Card).to_tiny_skia(),
             );
-        }
-        draw_text_at(
-            &mut self.font_system,
-            &mut self.swash_cache,
-            pixmap,
-            pass_display,
-            126.0,
-            86.0,
-            14.0,
-            color(LockColor::CardText).to_cosmic(),
-        );
-
-        if let Some(err) = state.error_msg {
-            draw_text_at(
-                &mut self.font_system,
-                &mut self.swash_cache,
+            draw_rounded_rect_stroke(
                 pixmap,
-                err,
-                116.0,
-                116.0,
-                12.0,
-                color(LockColor::Error).to_cosmic(),
+                0.5,
+                0.5,
+                CARD_W as f32 - 1.0,
+                CARD_H as f32 - 1.0,
+                6.0,
+                Color::from_rgba8(56, 64, 78, 255),
             );
+
+            if let Some(avatar) = &self.avatar_pixmap {
+                pixmap.draw_pixmap(
+                    AVATAR_X,
+                    AVATAR_Y,
+                    avatar.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            } else {
+                let avatar_radius = AVATAR_SIZE as f32 * 0.5;
+                draw_circle(
+                    pixmap,
+                    AVATAR_X as f32 + avatar_radius,
+                    AVATAR_Y as f32 + avatar_radius,
+                    avatar_radius,
+                    Color::from_rgba8(37, 118, 235, 255),
+                );
+                let mut initial_buf = [0u8; 4];
+                let initial_ch = state
+                    .username
+                    .chars()
+                    .next()
+                    .unwrap_or('U')
+                    .to_ascii_uppercase();
+                let initial = initial_ch.encode_utf8(&mut initial_buf);
+                draw_text_at(
+                    &mut self.text_engine,
+                    pixmap,
+                    initial,
+                    56.0,
+                    57.0,
+                    24.0,
+                    ColorRgba::rgba(245, 248, 255, 255),
+                );
+            }
+
+            draw_rounded_rect(
+                pixmap,
+                116.0,
+                40.0,
+                256.0,
+                30.0,
+                3.0,
+                color(LockColor::User).to_tiny_skia(),
+            );
+            draw_rounded_rect_stroke(
+                pixmap,
+                116.0,
+                40.0,
+                256.0,
+                30.0,
+                3.0,
+                Color::from_rgba8(62, 70, 86, 255),
+            );
+            draw_text_at(
+                &mut self.text_engine,
+                pixmap,
+                &state.username,
+                126.0,
+                46.0,
+                14.0,
+                color(LockColor::CardText),
+            );
+
+            draw_rounded_rect(
+                pixmap,
+                116.0,
+                80.0,
+                256.0,
+                30.0,
+                3.0,
+                color(LockColor::Password).to_tiny_skia(),
+            );
+            draw_rounded_rect_stroke(
+                pixmap,
+                116.0,
+                80.0,
+                256.0,
+                30.0,
+                3.0,
+                Color::from_rgba8(59, 130, 246, 210),
+            );
+            const MASK: &str = "••••••••••••••••••••••••••••";
+            let masked = &MASK[..pass_chars * '•'.len_utf8()];
+            let pass_display = if masked.is_empty() { "|" } else { masked };
+            if state.password_selected {
+                draw_rounded_rect(
+                    pixmap,
+                    120.0,
+                    83.0,
+                    248.0,
+                    24.0,
+                    2.0,
+                    color(LockColor::Selection).to_tiny_skia(),
+                );
+            }
+            draw_text_at(
+                &mut self.text_engine,
+                pixmap,
+                pass_display,
+                126.0,
+                86.0,
+                14.0,
+                color(LockColor::CardText),
+            );
+
+            if let Some(err) = state.error_msg {
+                draw_text_at(
+                    &mut self.text_engine,
+                    pixmap,
+                    err,
+                    116.0,
+                    116.0,
+                    12.0,
+                    color(LockColor::Error),
+                );
+            } else if state.authenticating {
+                draw_text_at(
+                    &mut self.text_engine,
+                    pixmap,
+                    "Verificando...",
+                    116.0,
+                    116.0,
+                    12.0,
+                    color(LockColor::BarText),
+                );
+            }
+
+            draw_rounded_rect(
+                pixmap,
+                28.0,
+                144.0,
+                86.0,
+                30.0,
+                4.0,
+                color(LockColor::Cancel).to_tiny_skia(),
+            );
+            draw_rounded_rect_stroke(
+                pixmap,
+                28.0,
+                144.0,
+                86.0,
+                30.0,
+                4.0,
+                Color::from_rgba8(66, 74, 90, 255),
+            );
+            draw_text_at(
+                &mut self.text_engine,
+                pixmap,
+                "Cancel",
+                49.0,
+                150.0,
+                13.0,
+                color(LockColor::ButtonText),
+            );
+
+            draw_rounded_rect(
+                pixmap,
+                286.0,
+                144.0,
+                86.0,
+                30.0,
+                4.0,
+                color(LockColor::Submit).to_tiny_skia(),
+            );
+            draw_text_at(
+                &mut self.text_engine,
+                pixmap,
+                "Log In",
+                308.0,
+                150.0,
+                13.0,
+                color(LockColor::ButtonText),
+            );
+
+            self.card_cache_key = Some(key);
+            #[cfg(test)]
+            {
+                self.card_redraws += 1;
+            }
         }
 
-        draw_rounded_rect(
-            pixmap,
-            28.0,
-            144.0,
-            86.0,
-            30.0,
-            4.0,
-            color(LockColor::Cancel).to_tiny_skia(),
-        );
-        draw_rounded_rect_stroke(
-            pixmap,
-            28.0,
-            144.0,
-            86.0,
-            30.0,
-            4.0,
-            Color::from_rgba8(66, 74, 90, 255),
-        );
-        draw_text_at(
-            &mut self.font_system,
-            &mut self.swash_cache,
-            pixmap,
-            "Cancel",
-            49.0,
-            150.0,
-            13.0,
-            color(LockColor::ButtonText).to_cosmic(),
-        );
-
-        draw_rounded_rect(
-            pixmap,
-            286.0,
-            144.0,
-            86.0,
-            30.0,
-            4.0,
-            color(LockColor::Submit).to_tiny_skia(),
-        );
-        draw_text_at(
-            &mut self.font_system,
-            &mut self.swash_cache,
-            pixmap,
-            "Log In",
-            308.0,
-            150.0,
-            13.0,
-            color(LockColor::ButtonText).to_cosmic(),
-        );
-
-        let origin_x = ((fb.width - CARD_W) / 2) as usize;
-        let origin_y = ((fb.height - CARD_H) / 2) as usize;
-        blit_pixmap_alpha(fb, pixmap, origin_x, origin_y);
+        if let Some(pixmap) = &self.card_pixmap {
+            let origin_x = ((fb.width - CARD_W) / 2) as usize;
+            let origin_y = ((fb.height - CARD_H) / 2) as usize;
+            blit_pixmap_alpha(fb, pixmap, origin_x, origin_y);
+        }
     }
 }
 
@@ -891,68 +1003,100 @@ fn draw_circle_stroke(pixmap: &mut Pixmap, cx: f32, cy: f32, radius: f32, color:
     pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
 }
 
-fn measure_text(font_system: &mut FontSystem, text: &str, size: f32) -> f32 {
-    let metrics = Metrics::new(size, size * 1.25);
-    let mut buffer = Buffer::new(font_system, metrics);
-    buffer.set_size(Some(600.0), Some(30.0));
-    buffer.set_text(
-        text,
-        &Attrs::new().family(Family::SansSerif),
-        Shaping::Advanced,
-        None,
-    );
-    buffer.shape_until_scroll(font_system, false);
-    buffer
-        .layout_runs()
-        .map(|r| r.line_w)
-        .fold(0.0_f32, f32::max)
+fn format_clock_at(tz: &LocalTimezone, unix_secs: i64) -> InlineStr<32> {
+    const MONTHS: [&str; 12] = [
+        "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+    ];
+    let (_, month, day, _) = tz.local_ymd(unix_secs);
+    let (hour, min, _) = tz.local_hms(unix_secs);
+    let month_name = MONTHS
+        .get(month.saturating_sub(1) as usize)
+        .copied()
+        .unwrap_or("---");
+    let mut out = InlineStr::new();
+    let _ = write!(out, "{day:02} {month_name}, {hour:02}:{min:02}");
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_text_at(
-    font_system: &mut FontSystem,
-    swash_cache: &mut SwashCache,
+    text_engine: &mut TextEngine,
     pixmap: &mut Pixmap,
     text: &str,
     x_offset: f32,
     y_offset: f32,
     size: f32,
-    color: TextColor,
+    color: ColorRgba,
 ) {
-    let metrics = Metrics::new(size, size * 1.25);
-    let mut buffer = Buffer::new(font_system, metrics);
-    buffer.set_size(Some(pixmap.width() as f32), Some(40.0));
-    buffer.set_text(
+    let max_w = (pixmap.width() as f32 - x_offset).max(2.0);
+    let line_height = size * 1.25;
+    let mut pm = pixmap.as_mut();
+    text_engine.draw_text_line(
+        &mut pm,
         text,
-        &Attrs::new().family(Family::SansSerif),
-        Shaping::Advanced,
-        None,
+        UiRect::new(x_offset, y_offset, max_w, line_height),
+        size,
+        line_height,
+        color,
     );
-    buffer.shape_until_scroll(font_system, false);
+}
 
-    let pm_w = pixmap.width() as i32;
-    let pm_h = pixmap.height() as i32;
-    let data = pixmap.data_mut();
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    buffer.draw(font_system, swash_cache, color, |x, y, w, h, c| {
-        if w != 1 || h != 1 || c.a() == 0 {
-            return;
-        }
-        let px = x + x_offset as i32;
-        let py = y + y_offset as i32;
-        if px < 0 || py < 0 || px >= pm_w || py >= pm_h {
-            return;
-        }
-        let idx = ((py * pm_w + px) * 4) as usize;
-        let sa = c.a() as u32;
-        let inv = 255 - sa;
-        let sr = (c.r() as u32 * sa) / 255;
-        let sg = (c.g() as u32 * sa) / 255;
-        let sb = (c.b() as u32 * sa) / 255;
+    #[test]
+    fn clock_formats_locally_without_spawning_date() {
+        let tz = LocalTimezone::fixed_offset(-3 * 3600);
+        // 2026-12-20T03:05:00Z -> 2026-12-20 00:05 in UTC-3
+        let formatted = format_clock_at(&tz, 1_797_735_900);
+        assert_eq!(formatted.as_str(), "20 dic, 00:05");
+    }
 
-        data[idx] = (sr + (data[idx] as u32 * inv) / 255).min(255) as u8;
-        data[idx + 1] = (sg + (data[idx + 1] as u32 * inv) / 255).min(255) as u8;
-        data[idx + 2] = (sb + (data[idx + 2] as u32 * inv) / 255).min(255) as u8;
-        data[idx + 3] = (sa + (data[idx + 3] as u32 * inv) / 255).min(255) as u8;
-    });
+    #[test]
+    fn ui_pixmap_caches_skip_redraw_when_unchanged_and_invalidate_on_change() {
+        let mut ui = GreeterUi::new(ArenaConfig::default(), "demo");
+        let mut state = LockState::new("demo");
+        state.show_prompt = true;
+        let mut pixels = vec![0u32; 800 * 600];
+        let mut arena = CycleArena::new();
+
+        arena.scope(|bump| {
+            let mut fb = Framebuffer::new(800, 600, &mut pixels);
+            ui.draw_overlay(&mut fb, &state, bump);
+        });
+        assert_eq!(ui.bar_redraws, 1);
+        assert_eq!(ui.card_redraws, 1);
+        assert_eq!(ui.menu_redraws, 0);
+
+        // Second frame with identical state must reuse cached pixmaps.
+        arena.scope(|bump| {
+            let mut fb = Framebuffer::new(800, 600, &mut pixels);
+            ui.draw_overlay(&mut fb, &state, bump);
+        });
+        assert_eq!(ui.bar_redraws, 1);
+        assert_eq!(ui.card_redraws, 1);
+
+        // Typing a character invalidates only the card cache.
+        state.push_char('a');
+        arena.scope(|bump| {
+            let mut fb = Framebuffer::new(800, 600, &mut pixels);
+            ui.draw_overlay(&mut fb, &state, bump);
+        });
+        assert_eq!(ui.bar_redraws, 1);
+        assert_eq!(ui.card_redraws, 2);
+
+        // Opening power menu draws menu once and reuses on next frame.
+        state.active_menu = ActiveMenu::Power;
+        arena.scope(|bump| {
+            let mut fb = Framebuffer::new(800, 600, &mut pixels);
+            ui.draw_overlay(&mut fb, &state, bump);
+        });
+        assert_eq!(ui.menu_redraws, 1);
+        arena.scope(|bump| {
+            let mut fb = Framebuffer::new(800, 600, &mut pixels);
+            ui.draw_overlay(&mut fb, &state, bump);
+        });
+        assert_eq!(ui.menu_redraws, 1);
+    }
 }

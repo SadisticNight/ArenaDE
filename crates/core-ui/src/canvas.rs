@@ -40,6 +40,7 @@ pub struct TextEngine {
     font_system: FontSystem,
     swash_cache: SwashCache,
     layouts: Vec<(String, [u32; 7], Buffer)>,
+    system_fonts_loaded: bool,
     #[cfg(test)]
     layout_misses: usize,
 }
@@ -184,8 +185,10 @@ impl TextEngine {
         db.set_sans_serif_family(resolved_primary);
         db.set_monospace_family(resolved_mono);
 
+        let mut system_fonts_loaded = false;
         if db.is_empty() {
             db.load_system_fonts();
+            system_fonts_loaded = true;
         }
         let font_system = FontSystem::new_with_locale_and_db("es-PY".into(), db);
         let swash_cache = SwashCache::new();
@@ -194,6 +197,7 @@ impl TextEngine {
             font_system,
             swash_cache,
             layouts,
+            system_fonts_loaded,
             #[cfg(test)]
             layout_misses: 0,
         }
@@ -223,11 +227,15 @@ impl TextEngine {
         {
             let _ = db.load_font_file(path);
         }
-        let matched = families.split(',').map(str::trim).find_map(|family| {
-            db.faces()
-                .flat_map(|face| &face.families)
-                .find_map(|(name, _)| name.eq_ignore_ascii_case(family).then(|| name.clone()))
-        });
+        let mut matched = find_matching_family(db, families);
+        if matched.is_none()
+            && !self.system_fonts_loaded
+            && families.split(',').any(|f| !f.trim().is_empty())
+        {
+            db.load_system_fonts();
+            self.system_fonts_loaded = true;
+            matched = find_matching_family(db, families);
+        }
         if let Some(name) = matched {
             db.set_monospace_family(name);
         }
@@ -235,20 +243,31 @@ impl TextEngine {
         self.swash_cache = SwashCache::new();
     }
 
+    /// Loads all system font directories into this engine's font database if not yet loaded.
+    pub fn ensure_system_fonts_loaded(&mut self) {
+        if !self.system_fonts_loaded {
+            self.font_system.db_mut().load_system_fonts();
+            self.system_fonts_loaded = true;
+        }
+    }
+
+    /// Lists all font families currently loaded in this engine without scanning disk.
+    pub fn loaded_font_families(&self) -> Vec<core_arena::InlineStr<128>> {
+        collect_font_families(self.font_system.db(), false)
+    }
+
+    /// Scans system font directories and returns all discovered font families sorted by name.
+    /// Intended to be called from a background worker rather than during rendering.
+    pub fn discover_system_font_families() -> Vec<core_arena::InlineStr<128>> {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_system_fonts();
+        collect_font_families(&db, false)
+    }
+
     /// Lists loaded monospace families without scanning font directories.
     /// Call when opening a font selector, rather than during rendering.
     pub fn monospace_families(&self) -> Vec<core_arena::InlineStr<128>> {
-        let mut families = Vec::new();
-        for face in self.font_system.db().faces().filter(|face| face.monospaced) {
-            for (name, _) in &face.families {
-                let name = core_arena::InlineStr::from_str_truncate(name);
-                if !families.contains(&name) {
-                    families.push(name);
-                }
-            }
-        }
-        families.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        families
+        collect_font_families(self.font_system.db(), true)
     }
 
     /// Loads optional system fonts used by the terminal, independently of desktop text.
@@ -1564,6 +1583,52 @@ fn blend_pixel_premul(
     pixels[idx + 1] = ((sg + dg * inv_sa).clamp(0.0, 1.0) * 255.0).round() as u8;
     pixels[idx + 2] = ((sb + db * inv_sa).clamp(0.0, 1.0) * 255.0).round() as u8;
     pixels[idx + 3] = ((sa + da * inv_sa).clamp(0.0, 1.0) * 255.0).round() as u8;
+}
+
+fn cmp_ascii_case_insensitive(a: &str, b: &str) -> std::cmp::Ordering {
+    for (ba, bb) in a.bytes().zip(b.bytes()) {
+        let cmp = ba.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
+        if cmp != std::cmp::Ordering::Equal {
+            return cmp;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+fn collect_font_families(
+    db: &cosmic_text::fontdb::Database,
+    monospace_only: bool,
+) -> Vec<core_arena::InlineStr<128>> {
+    let mut families = Vec::new();
+    for face in db.faces() {
+        if monospace_only && !face.monospaced {
+            continue;
+        }
+        for (name, _) in &face.families {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                families.push(core_arena::InlineStr::from_str_truncate(trimmed));
+            }
+        }
+    }
+    families.sort_by(|a, b| {
+        cmp_ascii_case_insensitive(a.as_str(), b.as_str())
+            .then_with(|| a.as_str().cmp(b.as_str()))
+    });
+    families.dedup_by(|a, b| a.as_str().eq_ignore_ascii_case(b.as_str()));
+    families
+}
+
+fn find_matching_family(db: &cosmic_text::fontdb::Database, families: &str) -> Option<String> {
+    families
+        .split(',')
+        .map(str::trim)
+        .filter(|family| !family.is_empty())
+        .find_map(|family| {
+            db.faces()
+                .flat_map(|face| &face.families)
+                .find_map(|(name, _)| name.eq_ignore_ascii_case(family).then(|| name.clone()))
+        })
 }
 
 #[cfg(test)]

@@ -3,14 +3,18 @@
 //! `rx-clip`: pure-Rust Qlipper-style Wayland clipboard manager (`ext-data-control-v1` + `ksni`
 //! system tray icon/menu + searchable LayerShell flyout + pinned entries).
 
+mod x11_bridge;
+
 use std::io::{BufRead as _, BufReader, BufWriter, Read as _, Write as _};
 use std::os::fd::AsFd as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use x11_bridge::{X11BridgeCmd, X11BridgeHandle};
 
 use core_arena::{ArenaVec, Bump, CycleArena, FixedSlotArena, InlineStr};
 use core_ui::wayland::calloop::EventLoop;
@@ -577,28 +581,6 @@ fn notify_daemon_reload() {
     let _ = std::fs::write(reload_request_path(), "1");
 }
 
-fn apply_x11_clipboard(payload: &ClipPayload) {
-    if std::env::var_os("DISPLAY").is_none() {
-        return;
-    }
-    let mut command = Command::new("xclip");
-    command.args(["-selection", "clipboard", "-i"]);
-    if matches!(payload, ClipPayload::Png(_)) {
-        command.args(["-t", PNG_MIME]);
-    }
-    if let Ok(mut child) = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(payload.bytes());
-        }
-        let _ = child.wait();
-    }
-}
-
 fn format_menu_label(raw: &str, pinned: bool) -> String {
     let first_line = raw
         .lines()
@@ -778,6 +760,14 @@ impl SelectionTracker {
         self.last = LastSelection::Untracked;
     }
 
+    fn is_current_generation(&self, generation: u64) -> bool {
+        matches!(
+            self.last,
+            LastSelection::Ready { generation: g, .. } | LastSelection::Reading { generation: g }
+                if g == generation
+        )
+    }
+
     fn on_explicit_clear(&mut self) {
         self.pending_restore = None;
         self.last = LastSelection::None;
@@ -893,6 +883,7 @@ struct ClipDaemon {
     wake_ping: core_ui::wayland::calloop::ping::Ping,
     tracker: SelectionTracker,
     tray_handle: Option<ksni::blocking::Handle<ClipTray>>,
+    x11_bridge: X11BridgeHandle,
 }
 
 impl ClipDaemon {
@@ -940,6 +931,7 @@ impl ClipDaemon {
 
     fn clear_selection(&mut self) {
         self.tracker.on_explicit_clear();
+        self.x11_bridge.send(X11BridgeCmd::ClearIfOwned);
         if let Some((old_src, _)) = self.active_source.take() {
             old_src.destroy();
         }
@@ -1152,6 +1144,11 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for ClipDaemon {
 
                 if is_self {
                     state.tracker.on_self_offer();
+                    if let Some((_, ref payload)) = state.active_source {
+                        state
+                            .x11_bridge
+                            .send(X11BridgeCmd::ForceSet(payload.clone()));
+                    }
                     state.current_offer = Some(offer);
                     return;
                 }
@@ -1229,6 +1226,7 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
     let mut pressure = HistoryPressure::default();
     let (tray_tx, tray_rx) = mpsc::channel();
     let tray_handle = spawn_clip_tray(&history, tray_tx);
+    let x11_bridge = X11BridgeHandle::spawn();
 
     let conn = Connection::connect_to_env()?;
     let (globals, event_queue) = registry_queue_init::<ClipDaemon>(&conn)?;
@@ -1246,7 +1244,7 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                 fallback_hist = load_managed_history();
             }
             let selected = if let Some(payload) = take_selection_request() {
-                apply_x11_clipboard(&payload);
+                x11_bridge.send(X11BridgeCmd::ForceSet(payload.clone()));
                 fallback_hist.push_with_current_budget(payload)
             } else {
                 false
@@ -1266,7 +1264,7 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                     TrayCmd::Select(text) => {
                         let _ = fallback_hist.push_with_current_budget(text.clone());
                         save_history(&fallback_hist);
-                        apply_x11_clipboard(&text);
+                        x11_bridge.send(X11BridgeCmd::ForceSet(text));
                     }
                     TrayCmd::ClearUnpinned => {
                         let _ = fallback_hist.clear(true);
@@ -1276,7 +1274,9 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                         let _ = fallback_hist.clear(false);
                         save_history(&fallback_hist);
                     }
-                    TrayCmd::ClearClipboard => {}
+                    TrayCmd::ClearClipboard => {
+                        x11_bridge.send(X11BridgeCmd::ClearIfOwned);
+                    }
                 }
                 if let Some(ref handle) = tray_handle {
                     let snap = fallback_hist.snapshot_vec();
@@ -1302,6 +1302,7 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         wake_ping,
         tracker: SelectionTracker::default(),
         tray_handle,
+        x11_bridge,
     };
     daemon.maybe_bind_device();
     let _ = conn.flush();
@@ -1323,6 +1324,11 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         while let Ok((generation, payload)) = clip_rx.try_recv() {
             daemon.tracker.on_offer_read(generation, payload.clone());
             if let Some(payload) = payload {
+                if daemon.tracker.is_current_generation(generation) {
+                    daemon
+                        .x11_bridge
+                        .send(X11BridgeCmd::MirrorIfWaylandOwned(payload.clone()));
+                }
                 daemon.record_and_persist(payload);
             }
         }

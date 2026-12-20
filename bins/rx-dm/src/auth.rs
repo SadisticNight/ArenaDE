@@ -3,10 +3,15 @@
 //! Autenticación PAM en Linux para `Kruel-DM` mediante `unix_chkpwd`.
 
 use std::env;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::{self, JoinHandle};
+
+use core_arena::InlineStr;
 
 /// X11 desktops need their own X server after the Wayland greeter exits.
 /// Keep the desktop Exec intact in the environment: startx splits client arguments.
@@ -199,6 +204,184 @@ fn extract_greetd_error(json: &str) -> String {
         }
     }
     "Autenticación fallida".to_string()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthOutcome {
+    Unlocked,
+    Failed,
+}
+
+enum AuthRequest {
+    Pam {
+        username: String,
+        password: InlineStr<128>,
+    },
+    Greetd {
+        username: String,
+        password: InlineStr<128>,
+        cmd: Vec<String>,
+    },
+}
+
+fn wipe_inline_password(pw: &mut InlineStr<128>) {
+    pw.clear();
+    while pw.push_char('\0') {}
+    pw.clear();
+}
+
+/// Worker de autenticación en segundo plano que despierta el `poll()` del hilo principal
+/// mediante un `UnixStream` no bloqueante en Rust seguro.
+pub struct AuthWorker {
+    wake_rx: UnixStream,
+    wake_tx: Option<UnixStream>,
+    req_tx: Option<Sender<AuthRequest>>,
+    res_rx: Receiver<AuthOutcome>,
+    res_tx: Option<Sender<AuthOutcome>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl AuthWorker {
+    pub fn new() -> Result<Self, String> {
+        let (wake_rx, wake_tx) = UnixStream::pair()
+            .map_err(|err| format!("No se pudo crear canal de despertar para auth: {err}"))?;
+        wake_rx
+            .set_nonblocking(true)
+            .map_err(|err| format!("Error configurando wake_rx no bloqueante: {err}"))?;
+        wake_tx
+            .set_nonblocking(true)
+            .map_err(|err| format!("Error configurando wake_tx no bloqueante: {err}"))?;
+        let (res_tx, res_rx) = mpsc::channel();
+        Ok(Self {
+            wake_rx,
+            wake_tx: Some(wake_tx),
+            req_tx: None,
+            res_rx,
+            res_tx: Some(res_tx),
+            handle: None,
+        })
+    }
+
+    pub fn wake_fd(&self) -> BorrowedFd<'_> {
+        self.wake_rx.as_fd()
+    }
+
+    pub fn drain_wake(&mut self) {
+        let mut buf = [0u8; 64];
+        loop {
+            match self.wake_rx.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn ensure_started(&mut self) -> Result<&Sender<AuthRequest>, String> {
+        if self.req_tx.is_none() {
+            let wake_tx = self
+                .wake_tx
+                .take()
+                .ok_or_else(|| "Canal wake_tx de AuthWorker no disponible".to_string())?;
+            let res_tx = self
+                .res_tx
+                .take()
+                .ok_or_else(|| "Canal res_tx de AuthWorker no disponible".to_string())?;
+            let (req_tx, req_rx) = mpsc::channel::<AuthRequest>();
+            let handle = thread::Builder::new()
+                .name("rx-dm-auth".to_string())
+                .spawn(move || auth_worker_loop(req_rx, res_tx, wake_tx))
+                .map_err(|err| format!("No se pudo iniciar hilo de autenticación: {err}"))?;
+            self.req_tx = Some(req_tx);
+            self.handle = Some(handle);
+        }
+        self.req_tx
+            .as_ref()
+            .ok_or_else(|| "AuthWorker no inicializado".to_string())
+    }
+
+    pub fn submit_pam(&mut self, username: &str, password: &str) -> Result<(), String> {
+        let tx = self.ensure_started()?;
+        tx.send(AuthRequest::Pam {
+            username: username.to_string(),
+            password: InlineStr::from_str_truncate(password),
+        })
+        .map_err(|_| "El hilo de autenticación terminó inesperadamente".to_string())
+    }
+
+    pub fn submit_greetd(
+        &mut self,
+        username: &str,
+        password: &str,
+        cmd: Vec<String>,
+    ) -> Result<(), String> {
+        let tx = self.ensure_started()?;
+        tx.send(AuthRequest::Greetd {
+            username: username.to_string(),
+            password: InlineStr::from_str_truncate(password),
+            cmd,
+        })
+        .map_err(|_| "El hilo de autenticación terminó inesperadamente".to_string())
+    }
+
+    pub fn try_recv(&self) -> Option<AuthOutcome> {
+        self.res_rx.try_recv().ok()
+    }
+}
+
+impl Drop for AuthWorker {
+    fn drop(&mut self) {
+        drop(self.req_tx.take());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn auth_worker_loop(
+    req_rx: Receiver<AuthRequest>,
+    res_tx: Sender<AuthOutcome>,
+    mut wake_tx: UnixStream,
+) {
+    while let Ok(req) = req_rx.recv() {
+        let outcome = match req {
+            AuthRequest::Pam {
+                username,
+                mut password,
+            } => {
+                let res = verify_password(&username, password.as_str());
+                wipe_inline_password(&mut password);
+                match res {
+                    Ok(true) => AuthOutcome::Unlocked,
+                    Ok(false) => AuthOutcome::Failed,
+                    Err(err) => {
+                        eprintln!("rx-dm: {err}");
+                        AuthOutcome::Failed
+                    }
+                }
+            }
+            AuthRequest::Greetd {
+                username,
+                mut password,
+                cmd,
+            } => {
+                let res = greetd_login(&username, password.as_str(), &cmd);
+                wipe_inline_password(&mut password);
+                match res {
+                    Ok(()) => AuthOutcome::Unlocked,
+                    Err(err) => {
+                        eprintln!("rx-dm: {err}");
+                        AuthOutcome::Failed
+                    }
+                }
+            }
+        };
+        if res_tx.send(outcome).is_err() {
+            break;
+        }
+        let _ = wake_tx.write(&[1u8]);
+    }
 }
 
 #[cfg(test)]

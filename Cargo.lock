@@ -1211,8 +1211,10 @@ dependencies = [
  "core-arena",
  "core-ui",
  "ksni",
+ "rustix",
  "wayland-client",
  "wayland-protocols",
+ "x11rb",
 ]
 
 [[package]]
@@ -1252,7 +1254,6 @@ version = "0.1.0"
 dependencies = [
  "core-arena",
  "core-ui",
- "cosmic-text",
  "image",
  "png",
  "rustix",

@@ -4,6 +4,8 @@
 use std::ops::Range;
 use std::path::Path;
 
+use crate::config::BrowserAppearance;
+
 struct Json<'a> {
     text: &'a str,
     pos: usize,
@@ -206,7 +208,10 @@ fn set_member(text: &str, key: &str, value: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn system_frame(text: &str) -> Result<String, String> {
+fn system_frame(text: &str, mode: BrowserAppearance) -> Result<String, String> {
+    if mode == BrowserAppearance::Own {
+        return Ok(text.to_string());
+    }
     let mut json = Json { text, pos: 0 };
     let members = json.object(0)?;
     let browsers: Vec<_> = members.iter().filter(|(key, _)| key == "browser").collect();
@@ -218,11 +223,29 @@ fn system_frame(text: &str) -> Result<String, String> {
     } else {
         "{}"
     };
+    if mode == BrowserAppearance::Automatic {
+        let mut json = Json {
+            text: browser,
+            pos: 0,
+        };
+        // Seed only absent preferences. Never change a frame or theme selected
+        // in Brave, and never reinstall a theme during appearance sync.
+        if json
+            .object(0)?
+            .iter()
+            .any(|(key, _)| key == "custom_chrome_frame")
+        {
+            return Ok(text.to_string());
+        }
+    }
     let browser = set_member(browser, "custom_chrome_frame", "false")?;
     set_member(text, "browser", &browser)
 }
 
-pub(crate) fn sync_brave_frames(config_dir: &Path) -> Result<(), String> {
+pub(crate) fn sync_brave_frames(config_dir: &Path, mode: BrowserAppearance) -> Result<(), String> {
+    if mode == BrowserAppearance::Own {
+        return Ok(());
+    }
     for channel in [
         "Brave-Browser",
         "Brave-Browser-Beta",
@@ -243,9 +266,21 @@ pub(crate) fn sync_brave_frames(config_dir: &Path) -> Result<(), String> {
             if !path.is_file() {
                 continue;
             }
+            let initialized = entry.path().join(".arenade-frame-initialized");
+            if mode == BrowserAppearance::Automatic && initialized.exists() {
+                continue;
+            }
             let previous = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            let next = system_frame(&previous).map_err(|e| format!("{}: {e}", path.display()))?;
+            let next =
+                system_frame(&previous, mode).map_err(|e| format!("{}: {e}", path.display()))?;
             if previous == next {
+                if !initialized.exists() {
+                    std::fs::write(
+                        &initialized,
+                        "Initial frame preference belongs to the user.\n",
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
                 continue;
             }
             let backup = path.with_extension("arenade-frame.bak");
@@ -265,6 +300,13 @@ pub(crate) fn sync_brave_frames(config_dir: &Path) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             temp.write_all(next.as_bytes()).map_err(|e| e.to_string())?;
             temp.persist(&path).map_err(|e| e.to_string())?;
+            if !initialized.exists() {
+                std::fs::write(
+                    &initialized,
+                    "Initial frame preference belongs to the user.\n",
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
     }
     Ok(())
@@ -273,6 +315,46 @@ pub(crate) fn sync_brave_frames(config_dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_sync_does_not_reseed_after_a_user_resets_the_preference() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("BraveSoftware/Brave-Browser/Default");
+        std::fs::create_dir_all(&profile).unwrap();
+        let prefs = profile.join("Preferences");
+        std::fs::write(&prefs, "{}").unwrap();
+        sync_brave_frames(tmp.path(), BrowserAppearance::Automatic).unwrap();
+        assert!(std::fs::read_to_string(&prefs)
+            .unwrap()
+            .contains("custom_chrome_frame"));
+        std::fs::write(&prefs, r#"{"extensions":{"theme":{"id":"my-theme"}}}"#).unwrap();
+        sync_brave_frames(tmp.path(), BrowserAppearance::Automatic).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&prefs).unwrap(),
+            r#"{"extensions":{"theme":{"id":"my-theme"}}}"#
+        );
+    }
+
+    #[test]
+    fn automatic_frame_never_changes_an_existing_user_selection_or_theme() {
+        let original = r#"{"browser":{"custom_chrome_frame":true},"extensions":{"theme":{"id":"custom-theme"}}}"#;
+        assert_eq!(
+            system_frame(original, BrowserAppearance::Automatic).unwrap(),
+            original
+        );
+        assert_eq!(
+            system_frame(original, BrowserAppearance::Own).unwrap(),
+            original
+        );
+        let absent = r#"{"extensions":{"theme":{"id":"custom-theme"}}}"#;
+        let next = system_frame(absent, BrowserAppearance::Automatic).unwrap();
+        assert!(next.contains("\"id\":\"custom-theme\""));
+        assert!(next.contains("\"custom_chrome_frame\":false"));
+        assert_eq!(
+            system_frame(&next, BrowserAppearance::Automatic).unwrap(),
+            next
+        );
+    }
 
     #[test]
     fn migrates_closed_profiles_but_never_writes_locked_or_broken_profiles() {
@@ -286,10 +368,10 @@ mod tests {
         std::fs::write(&path, original).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         symlink("another-host-123", root.join("SingletonLock")).unwrap();
-        sync_brave_frames(tmp.path()).unwrap();
+        sync_brave_frames(tmp.path(), BrowserAppearance::Arena).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         std::fs::remove_file(root.join("SingletonLock")).unwrap();
-        sync_brave_frames(tmp.path()).unwrap();
+        sync_brave_frames(tmp.path(), BrowserAppearance::Arena).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             original.replace("true", "false")
@@ -302,18 +384,19 @@ mod tests {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        sync_brave_frames(tmp.path()).unwrap();
+        sync_brave_frames(tmp.path(), BrowserAppearance::Arena).unwrap();
         assert_eq!(
             std::fs::read_to_string(path.with_extension("arenade-frame.bak")).unwrap(),
             original
         );
         std::fs::write(&path, "{broken").unwrap();
-        assert!(sync_brave_frames(tmp.path()).is_err());
+        assert!(sync_brave_frames(tmp.path(), BrowserAppearance::Arena).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{broken");
     }
 
     #[test]
     fn changes_only_the_frame_and_preserves_unrelated_preferences() {
+        let system_frame = |text: &str| super::system_frame(text, BrowserAppearance::Arena);
         let original = r#"{ "other": ["browser", {"custom_chrome_frame":true}], "browser": {"custom_chrome_frame": true,"theme":"cobre"}, "unicode":"á" }"#;
         let expected = original.replacen("true,\"theme\"", "false,\"theme\"", 1);
         let next = system_frame(original).unwrap();
