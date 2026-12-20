@@ -791,45 +791,35 @@ pub fn save_locale_conf_full(cfg: &ArenaConfig) {
 
 /// Discovers installed system locales via `locale -a`, keeping `(Sistema)` at index 0.
 pub fn load_system_locales() -> Vec<InlineStr<64>> {
-    let mut locales: Vec<String> = Vec::new();
-    if let Ok(out) = Command::new("locale").arg("-a").output() {
-        if out.status.success() {
-            let raw = String::from_utf8_lossy(&out.stdout);
-            for line in raw.lines() {
-                let t = line.trim();
-                if t.is_empty() || t == "C" || t == "POSIX" {
-                    continue;
-                }
-                let norm = if let Some(prefix) = t.strip_suffix(".utf8") {
-                    format!("{prefix}.UTF-8")
-                } else {
-                    t.to_string()
-                };
-                if !locales.iter().any(|l| l == &norm) {
-                    locales.push(norm);
-                }
-            }
-        }
-    }
-    for fb in [
-        "es_ES.UTF-8",
-        "es_AR.UTF-8",
-        "en_US.UTF-8",
-        "pt_BR.UTF-8",
-        "fr_FR.UTF-8",
-        "de_DE.UTF-8",
-    ] {
-        if !locales.iter().any(|l| l == fb) {
-            locales.push(fb.to_string());
-        }
-    }
+    let raw = Command::new("locale")
+        .arg("-a")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+    parse_system_locales(&raw)
+}
+
+fn parse_system_locales(raw: &str) -> Vec<InlineStr<64>> {
+    let mut locales: Vec<String> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && *line != "C" && *line != "POSIX")
+        .map(|line| {
+            line.strip_suffix(".utf8")
+                .map_or_else(|| line.to_string(), |prefix| format!("{prefix}.UTF-8"))
+        })
+        .collect();
     locales.sort();
-    locales.truncate(63);
+    locales.dedup();
     let mut out = Vec::with_capacity(locales.len() + 1);
     out.push(InlineStr::from_str_truncate("(Sistema)"));
-    for loc in locales {
-        out.push(InlineStr::from_str_truncate(&loc));
-    }
+    out.extend(
+        locales
+            .iter()
+            .map(|locale| InlineStr::from_str_truncate(locale)),
+    );
     out
 }
 
@@ -994,7 +984,6 @@ pub fn load_xkb_layouts() -> Vec<InlineStr<64>> {
         }
     }
     layouts.sort();
-    layouts.truncate(64);
     layouts
         .into_iter()
         .map(|l| InlineStr::from_str_truncate(&l))
@@ -1290,4 +1279,42 @@ pub fn save_user_dirs(cfg: &UserDirsConfig) -> bool {
         cfg.videos.as_str()
     );
     std::fs::write(dir.join("user-dirs.dirs"), content).is_ok()
+}
+
+/// Installs the distribution's complete regional locale data off the UI thread.
+/// Package installation remains an explicit, authenticated user action.
+pub fn install_system_locales(_: ()) -> Result<Vec<InlineStr<64>>, &'static str> {
+    let status = Command::new("pkexec")
+        .args(["/usr/bin/apt-get", "install", "--yes", "locales-all"])
+        .status()
+        .map_err(|_| "No se pudo iniciar la instalación de idiomas")?;
+    if !status.success() {
+        return Err("Instalación cancelada o fallida; comprueba la red y los permisos");
+    }
+    Ok(load_system_locales())
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+
+    #[test]
+    fn installed_locales_are_not_capped_and_do_not_invent_languages() {
+        let mut raw = String::from("C\nPOSIX\nes_PY.utf8\nes_MX.utf8\nes_MX.UTF-8\n");
+        for n in 0..150 {
+            let _ = writeln!(raw, "language_{n}.utf8");
+        }
+        let locales = parse_system_locales(&raw);
+        assert_eq!(locales.len(), 153);
+        assert!(locales
+            .iter()
+            .any(|locale| locale.as_str() == "es_PY.UTF-8"));
+        assert!(locales
+            .iter()
+            .any(|locale| locale.as_str() == "es_MX.UTF-8"));
+        assert!(!locales
+            .iter()
+            .any(|locale| locale.as_str() == "es_ES.UTF-8"));
+        assert_eq!(parse_system_locales("").len(), 1);
+    }
 }

@@ -1097,9 +1097,8 @@ impl SessionSupervisor {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
-        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
-            cmd.env("MALLOC_ARENA_MAX", "2");
-        }
+        // Launchers are session components too: allocator overrides here would
+        // propagate to browsers, terminals and their children. Keep user defaults.
         let child = cmd.spawn()?;
         slot.child = Some(child);
         slot.started_at = Some(now);

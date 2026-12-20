@@ -144,11 +144,11 @@ fn drain_x11_events(
                     KeyAction::None => {}
                 }
             }
-            Event::KeyRelease(k) => {
-                let evdev = (k.detail as u32).saturating_sub(8);
-                if session.handle_evdev_key(evdev, false) == KeyAction::Redraw {
-                    *needs_redraw = true;
-                }
+            Event::KeyRelease(k)
+                if session.handle_evdev_key((k.detail as u32).saturating_sub(8), false)
+                    == KeyAction::Redraw =>
+            {
+                *needs_redraw = true;
             }
             Event::ButtonPress(b) if b.detail == 1 => {
                 match session.handle_click(width, height, b.event_x as f32, b.event_y as f32) {
@@ -157,10 +157,8 @@ fn drain_x11_events(
                     KeyAction::None => {}
                 }
             }
-            Event::ButtonPress(_) | Event::MotionNotify(_) => {
-                if session.wake_prompt() {
-                    *needs_redraw = true;
-                }
+            Event::ButtonPress(_) | Event::MotionNotify(_) if session.wake_prompt() => {
+                *needs_redraw = true;
             }
             _ => {}
         }

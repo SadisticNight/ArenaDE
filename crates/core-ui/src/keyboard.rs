@@ -63,8 +63,75 @@ pub fn apply_cosmic_keyboard(cfg: &ArenaConfig) -> std::io::Result<()> {
     std::fs::write(path, render_cosmic_keyboard(&existing, cfg))
 }
 
-pub fn select_native_layout(index: usize) -> std::io::Result<bool> {
+/// Include the machine's keyboard alongside ArenaDE's configured keyboards.
+/// Keep variants aligned with their layouts, including empty variants.
+pub fn include_system_keyboard(cfg: &mut ArenaConfig, contents: &str) {
+    let value = |key: &str| {
+        contents
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(key))
+            .map(|v| v.trim().trim_matches('"').trim_matches('\''))
+            .unwrap_or("")
+    };
+    let system_layouts = value("XKBLAYOUT=");
+    let system_variants = value("XKBVARIANT=");
+    for (index, layout) in system_layouts.split(',').map(str::trim).enumerate() {
+        if layout.is_empty()
+            || !layout
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            || cfg
+                .kb_layout
+                .as_str()
+                .split(',')
+                .any(|l| l.trim() == layout)
+        {
+            continue;
+        }
+        let variant = system_variants.split(',').nth(index).unwrap_or("");
+        let count = cfg
+            .kb_layout
+            .as_str()
+            .split(',')
+            .filter(|v| !v.is_empty())
+            .count();
+        if cfg.kb_layout.len() + usize::from(count > 0) + layout.len() > 32 {
+            continue;
+        }
+        // Fill omitted variants before appending, rather than shifting a variant
+        // onto another language when the existing configuration has none.
+        let mut variants = String::new();
+        for n in 0..count {
+            if n > 0 {
+                variants.push(',');
+            }
+            variants.push_str(cfg.kb_variant.as_str().split(',').nth(n).unwrap_or(""));
+        }
+        if count > 0 {
+            variants.push(',');
+        }
+        variants.push_str(variant);
+        if variants.len() > 32 {
+            continue;
+        }
+        if count > 0 {
+            cfg.kb_layout.push_str_truncate(",");
+        }
+        cfg.kb_layout.push_str_truncate(layout);
+        cfg.kb_variant = core_arena::InlineStr::from_str_truncate(&variants);
+    }
+}
+
+pub fn configured_keyboard() -> ArenaConfig {
     let mut cfg = ArenaConfig::load_or_default();
+    if let Ok(contents) = std::fs::read_to_string("/etc/default/keyboard") {
+        include_system_keyboard(&mut cfg, &contents);
+    }
+    cfg
+}
+
+pub fn select_native_layout(index: usize) -> std::io::Result<bool> {
+    let mut cfg = configured_keyboard();
     let layouts: Vec<_> = cfg.kb_layout.as_str().split(',').map(str::trim).collect();
     if index >= layouts.len() {
         return Ok(false);
@@ -152,6 +219,32 @@ pub fn configured_primary_layout() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn system_latin_american_keyboard_preserves_existing_variant_alignment() {
+        let mut cfg = ArenaConfig {
+            kb_layout: core_arena::InlineStr::from_str_truncate("es,us"),
+            kb_variant: core_arena::InlineStr::from_str_truncate("deadtilde"),
+            ..ArenaConfig::default()
+        };
+        include_system_keyboard(
+            &mut cfg,
+            "XKBLAYOUT=\"latam,de\"\nXKBVARIANT=\",nodeadkeys\"\n",
+        );
+        assert_eq!(cfg.kb_layout.as_str(), "es,us,latam,de");
+        assert_eq!(cfg.kb_variant.as_str(), "deadtilde,,,nodeadkeys");
+        let before = cfg.kb_layout;
+        include_system_keyboard(&mut cfg, "XKBLAYOUT=latam\n");
+        assert_eq!(cfg.kb_layout, before);
+    }
+
+    #[test]
+    fn oversized_system_keyboard_is_not_truncated_into_another_layout() {
+        let mut cfg = ArenaConfig::default();
+        let before = cfg.kb_layout;
+        include_system_keyboard(&mut cfg, "XKBLAYOUT=abcdefghijklmnopqrstuvwxyz0123456789\n");
+        assert_eq!(cfg.kb_layout, before);
+    }
+
     #[test]
     fn cosmic_preserves_model_and_rules_and_replaces_layouts() {
         let cfg = ArenaConfig {

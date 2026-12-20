@@ -593,6 +593,23 @@ fn inline_slice_to_arena<'a>(bump: &'a Bump, items: &'a [InlineStr<64>]) -> Aren
     out
 }
 
+fn keyboard_options_to_arena<'a>(
+    bump: &'a Bump,
+    items: &'a [InlineStr<64>],
+) -> ArenaVec<'a, &'a str> {
+    let mut out = ArenaVec::new_in(bump);
+    for item in items {
+        out.push(match item.as_str() {
+            "latam" => "Español (Latinoamérica)",
+            "es" => "Español (España)",
+            "us" => "Inglés (Estados Unidos)",
+            "gb" => "Inglés (Reino Unido)",
+            other => other,
+        });
+    }
+    out
+}
+
 struct SettingsApp {
     cfg: ArenaConfig,
     view: ViewMode,
@@ -760,6 +777,9 @@ struct SettingsApp {
     discovery_pending: bool,
     discovery_busy: bool,
     discovery_worker: Option<background::Worker<(), background::Discovery>>,
+    locale_install_pending: bool,
+    locale_install_busy: bool,
+    locale_install_worker: Option<background::LocaleInstallWorker>,
     backlight_refresh_pending: bool,
     backlight_refresh_worker: Option<background::BacklightReadWorker>,
 }
@@ -990,13 +1010,7 @@ impl SettingsApp {
                 },
             ]
         };
-        let system_locales = {
-            vec![
-                InlineStr::from_str_truncate("(Sistema)"),
-                InlineStr::from_str_truncate("es_ES.UTF-8"),
-                InlineStr::from_str_truncate("en_US.UTF-8"),
-            ]
-        };
+        let system_locales = vec![InlineStr::from_str_truncate("(Sistema)")];
 
         let mime_indices = (0..mime_rows.len()).collect();
         let mime_cached_len = mime_rows.len();
@@ -1174,6 +1188,9 @@ impl SettingsApp {
             discovery_pending: live_system,
             discovery_busy: live_system,
             discovery_worker: None,
+            locale_install_pending: false,
+            locale_install_busy: false,
+            locale_install_worker: None,
             backlight_refresh_pending: false,
             backlight_refresh_worker: None,
         };
@@ -1188,6 +1205,12 @@ impl SettingsApp {
         self.cursor_themes = data.cursor_themes;
         self.font_families = data.font_families;
         self.xkb_layouts = data.xkb_layouts;
+        // Discovery must preserve edits made while the catalogue was loading.
+        self.cfg.kb_layout = self.kb_layouts_input;
+        self.cfg.kb_variant = self.kb_variant_input;
+        core_ui::keyboard::include_system_keyboard(&mut self.cfg, &data.system_keyboard);
+        self.kb_layouts_input = self.cfg.kb_layout;
+        self.kb_variant_input = self.cfg.kb_variant;
         self.touchpad_devices = data.touchpad_devices;
         self.has_backlight = !data.backlights.is_empty();
         self.backlight_pct = data.backlights.first().map_or(80.0, |(_, pct)| *pct as f32);
@@ -1211,6 +1234,42 @@ impl SettingsApp {
 
     fn poll_settings_workers(&mut self) -> bool {
         let mut changed = false;
+        if std::mem::take(&mut self.locale_install_pending) {
+            if self.live_system {
+                if self.locale_install_worker.is_none() {
+                    self.locale_install_worker = background::Worker::start(
+                        "settings-locales",
+                        self.waker.clone(),
+                        backends::install_system_locales,
+                    )
+                    .ok();
+                }
+                self.locale_install_busy = self.locale_install_worker.is_some();
+                if let Some(worker) = &self.locale_install_worker {
+                    worker.submit(());
+                } else {
+                    self.status = InlineStr::from_str_truncate("No se pudo iniciar la instalación");
+                }
+            }
+            changed = true;
+        }
+        if let Some(result) = self
+            .locale_install_worker
+            .as_ref()
+            .and_then(background::Worker::take_result)
+        {
+            self.locale_install_busy = false;
+            match result {
+                Ok(locales) => {
+                    self.system_locales = locales;
+                    self.status = InlineStr::from_str_truncate(
+                        "Formatos regionales instalados; selecciona el idioma y aplica",
+                    );
+                }
+                Err(message) => self.status = InlineStr::from_str_truncate(message),
+            }
+            changed = true;
+        }
         if std::mem::take(&mut self.discovery_pending) {
             self.discovery_worker = background::Worker::start(
                 "settings-discovery",
@@ -4246,7 +4305,7 @@ impl SettingsApp {
         let (lbl1, ctrl1) = row1.split_left(160.0);
         canvas.draw_text(
             text,
-            "Añadir layout XKB:",
+            "Añadir teclado:",
             lbl1,
             theme.text_primary,
             theme.font_size,
@@ -4260,13 +4319,13 @@ impl SettingsApp {
             .trim();
         let kb_idx = find_inline_idx(&self.xkb_layouts, primary_layout);
         {
-            let xkb_opts = inline_slice_to_arena(bump, &self.xkb_layouts);
+            let xkb_opts = keyboard_options_to_arena(bump, &self.xkb_layouts);
             draw_dropdown_ctl(
                 canvas,
                 text,
                 input,
                 theme,
-                UiRect::new(ctrl1.x, ctrl1.y, 130.0, 28.0),
+                UiRect::new(ctrl1.x, ctrl1.y, 210.0, 28.0),
                 xkb_opts.as_slice(),
                 kb_idx,
                 ActiveDropdown::KbLayout,
@@ -4275,7 +4334,7 @@ impl SettingsApp {
             );
         }
 
-        let var_lbl_r = UiRect::new(ctrl1.x + 142.0, ctrl1.y + 4.0, 66.0, 24.0);
+        let var_lbl_r = UiRect::new(ctrl1.x + 222.0, ctrl1.y + 4.0, 66.0, 24.0);
         canvas.draw_text(
             text,
             "Variante:",
@@ -4301,14 +4360,14 @@ impl SettingsApp {
         let (lbl2, ctrl2) = row2.split_left(160.0);
         canvas.draw_text(
             text,
-            "Layouts activos:",
+            "Teclados activos:",
             lbl2,
             theme.text_primary,
             theme.font_size,
         );
         if (TextInputWidget {
             rect: UiRect::new(ctrl2.x, ctrl2.y, 260.0, 28.0),
-            placeholder: "us,es (separados por coma)",
+            placeholder: "latam,us (separados por coma)",
             password_mode: false,
             focused: self.focus_field == 0,
         })
@@ -4394,6 +4453,15 @@ impl SettingsApp {
         .toggled
         {
             self.cfg.kb_numlock = numlock;
+        }
+        if ButtonWidget::new(
+            UiRect::new(row6.x, row6.y + 40.0, 250.0, 30.0),
+            "Idiomas y formatos regionales",
+        )
+        .show(canvas, text, input, theme)
+        .clicked
+        {
+            self.view = ViewMode::Category(SettingsCategory::Locale);
         }
     }
 
@@ -7001,8 +7069,35 @@ impl SettingsApp {
         let (note_r, _) = rest.split_top(26.0);
         canvas.draw_text(
             text,
-            "Locales reales vía `locale -a`. Guarda en ~/.config/arenade/locale.conf.",
+            "Idiomas instalados: idioma y formatos regionales del sistema.",
             note_r,
+            theme.text_secondary,
+            theme.font_size - 0.5,
+        );
+        let button = UiRect::new(note_r.x, note_r.y + 32.0, 310.0, 30.0);
+        if ButtonWidget::new(
+            button,
+            if self.locale_install_busy {
+                "Instalando formatos regionales…"
+            } else {
+                "Descargar todos los formatos regionales"
+            },
+        )
+        .show(canvas, text, input, theme)
+        .clicked
+            && !self.locale_install_busy
+            && !self.locale_install_pending
+            && !self.discovery_busy
+        {
+            self.locale_install_pending = true;
+            self.status = InlineStr::from_str_truncate(
+                "Se solicitará autenticación para descargar los idiomas",
+            );
+        }
+        canvas.draw_text(
+            text,
+            "La interfaz de ArenaDE admite español, inglés, interlingua y esperanto.",
+            UiRect::new(note_r.x, button.y + 38.0, area.w, 26.0),
             theme.text_secondary,
             theme.font_size - 0.5,
         );
@@ -7189,7 +7284,7 @@ impl SettingsApp {
                     .unwrap_or("us")
                     .trim();
                 let mut sel = find_inline_idx(&self.xkb_layouts, primary);
-                let opts = inline_slice_to_arena(bump, &self.xkb_layouts);
+                let opts = keyboard_options_to_arena(bump, &self.xkb_layouts);
                 let mut open = true;
                 if DropdownWidget::new(self.dropdown_rect, opts.as_slice())
                     .show_popup_scrolled(
@@ -9095,6 +9190,50 @@ mod tests {
             app.session_tab = tab;
             assert!(arena.scope(|bump| app.frame(&mut canvas, &mut text, &input, &theme, bump)));
         }
+    }
+
+    #[test]
+    fn locale_download_click_is_queued_once_and_does_not_block_navigation() {
+        let mut app = SettingsApp::new(
+            ArenaConfig::default(),
+            ViewMode::Category(SettingsCategory::Locale),
+            false,
+        );
+        let mut canvas = SurfaceCanvas::new(800, 500).unwrap();
+        let mut text = TextEngine::new();
+        let mut arena = CycleArena::new();
+        let theme = Theme::lxqt_dark();
+        let mut input = InputState::new();
+        input.pointer_pos = (30.0, 320.0);
+        input.pointer_just_released = true;
+        arena.scope(|b| {
+            app.draw_locale_body(
+                &mut canvas,
+                &mut text,
+                &input,
+                &theme,
+                b,
+                UiRect::new(0.0, 0.0, 800.0, 500.0),
+            )
+        });
+        assert!(app.locale_install_pending);
+        assert!(!app.locale_install_busy);
+        app.poll_settings_workers(); // Test mode never invokes the package manager.
+        assert!(!app.locale_install_pending);
+        app.view = ViewMode::Category(SettingsCategory::Input);
+        assert_eq!(app.view, ViewMode::Category(SettingsCategory::Input));
+    }
+
+    #[test]
+    fn keyboard_options_distinguish_spain_from_latin_america() {
+        let arena = Bump::new();
+        let items = [
+            InlineStr::from_str_truncate("es"),
+            InlineStr::from_str_truncate("latam"),
+        ];
+        let labels = keyboard_options_to_arena(&arena, &items);
+        assert_eq!(labels[0], "Español (España)");
+        assert_eq!(labels[1], "Español (Latinoamérica)");
     }
 
     #[test]

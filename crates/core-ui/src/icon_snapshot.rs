@@ -305,7 +305,7 @@ mod tests {
             32,
             0xffffffff,
             Some(image),
-            Source::capture(source).map(Box::new),
+            Source::capture(source.clone()).map(Box::new),
         );
         save(&warm, &snapshot).unwrap();
 

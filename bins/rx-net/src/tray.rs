@@ -11,13 +11,13 @@ use zbus::blocking::{Connection, MessageIterator, Proxy};
 use zbus::MatchRule;
 
 use crate::nm::{
-    activate_connection, add_and_activate_wifi, deactivate_connection, poll_network_manager,
+    activate_connection, add_and_activate_wifi, deactivate_connection, poll_network_status,
     set_networking_enabled, set_wireless_enabled, set_wwan_enabled, NetState, NmConnectivityState,
     NmPortalState, WifiSecurity,
 };
 use crate::secret_agent::register_secret_agent;
 
-pub const POLL_INTERVAL: Duration = Duration::from_secs(4);
+pub const POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 pub struct NetTray {
@@ -153,6 +153,14 @@ impl ksni::Tray for NetTray {
                 .into(),
             );
             if self.state.wireless_enabled {
+                items.push(
+                    StandardItem {
+                        label: "Available Wi-Fi Networks...".into(),
+                        activate: Box::new(|_| spawn_popup_tab("wifi")),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
                 for (_, ap) in self.state.wifi_aps.iter().take(8) {
                     let saved_path = ap.saved_path.as_str().to_string();
                     let dev_path = ap.dev_path.as_str().to_string();
@@ -371,24 +379,82 @@ fn compute_net_tray_key(state: &NetState, title_cache: InlineStr<96>) -> NetTray
     (state.content_key(), title_cache)
 }
 
-fn spawn_dbus_signal_watcher_on(conn: Connection, tx: mpsc::Sender<()>, dirty: Arc<AtomicBool>) {
-    std::thread::spawn(move || {
-        let Ok(rule) = MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .sender("org.freedesktop.NetworkManager")
-            .map(|b| b.build())
-        else {
-            return;
-        };
-        let Ok(iter) = MessageIterator::for_match_rule(rule, &conn, Some(32)) else {
-            return;
-        };
-        for msg in iter {
-            if msg.is_ok() && !dirty.swap(true, Ordering::AcqRel) && tx.send(()).is_err() {
-                break;
-            }
+// Match the PropertiesChanged interface and its arg0 on the bus itself: AP
+// Strength/LastSeen and profile/scan inventory never enter these queues.
+fn relevant_status_property(interface: &str, property: &str) -> bool {
+    match interface {
+        "org.freedesktop.NetworkManager" => matches!(
+            property,
+            "State"
+                | "Connectivity"
+                | "ActiveConnections"
+                | "PrimaryConnection"
+                | "PrimaryConnectionType"
+                | "Devices"
+                | "NetworkingEnabled"
+                | "WirelessEnabled"
+                | "WwanEnabled"
+        ),
+        "org.freedesktop.NetworkManager.Device" => {
+            matches!(property, "State" | "ActiveConnection" | "Managed")
         }
-    });
+        "org.freedesktop.NetworkManager.Device.Wireless" => property == "ActiveAccessPoint",
+        "org.freedesktop.NetworkManager.Connection.Active" => {
+            matches!(property, "State" | "Default" | "Default6" | "Vpn")
+        }
+        _ => false,
+    }
+}
+
+fn spawn_dbus_signal_watcher_on(conn: Connection, tx: mpsc::Sender<()>, dirty: Arc<AtomicBool>) {
+    for interface in [
+        "org.freedesktop.NetworkManager",
+        "org.freedesktop.NetworkManager.Device",
+        "org.freedesktop.NetworkManager.Device.Wireless",
+        "org.freedesktop.NetworkManager.Connection.Active",
+    ] {
+        let conn = conn.clone();
+        let tx = tx.clone();
+        let dirty = Arc::clone(&dirty);
+        std::thread::spawn(move || {
+            let rule = MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .sender("org.freedesktop.NetworkManager")
+                .and_then(|b| b.interface("org.freedesktop.DBus.Properties"))
+                .and_then(|b| b.member("PropertiesChanged"))
+                .and_then(|b| b.arg(0, interface))
+                .map(|b| b.build());
+            let Ok(rule) = rule else {
+                return;
+            };
+            let Ok(iter) = MessageIterator::for_match_rule(rule, &conn, Some(32)) else {
+                return;
+            };
+            for msg in iter.flatten() {
+                let Ok((iface, changed, invalidated)) = msg.body().deserialize::<(
+                    String,
+                    HashMap<String, zbus::zvariant::OwnedValue>,
+                    Vec<String>,
+                )>() else {
+                    continue;
+                };
+                if !changed
+                    .keys()
+                    .chain(invalidated.iter())
+                    .any(|key| relevant_status_property(&iface, key))
+                {
+                    continue;
+                }
+                if !dirty.swap(true, Ordering::AcqRel) {
+                    // Consumers debounce before clearing dirty, while this
+                    // reader keeps draining the bounded signal queue.
+                    if tx.send(()).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+    }
 }
 
 fn spawn_dbus_signal_watcher(tx: mpsc::Sender<()>, dirty: Arc<AtomicBool>) {
@@ -409,7 +475,7 @@ pub struct NetDaemon {
 impl NetDaemon {
     pub fn init(conn: &Connection, arena: &mut CycleArena, wake_tx: mpsc::Sender<()>) -> Self {
         let mut initial = NetTray::new();
-        if let Err(err) = poll_network_manager(conn, &mut initial.state, arena) {
+        if let Err(err) = poll_network_status(conn, &mut initial.state) {
             eprintln!("rx-net: initial NetworkManager query failed: {err}");
         }
         initial.refresh_title(arena);
@@ -450,7 +516,7 @@ impl NetDaemon {
 
     pub fn step(&mut self, conn: &Connection, arena: &mut CycleArena) {
         let mut latest = NetState::new();
-        if poll_network_manager(conn, &mut latest, arena).is_ok() {
+        if poll_network_status(conn, &mut latest).is_ok() {
             let new_state = latest.connectivity;
             let new_portal = latest.portal;
             let new_primary = latest.primary_ssid;
@@ -536,7 +602,7 @@ pub fn run_tray_daemon(once: bool) {
 
     let mut arena = CycleArena::new();
     let mut initial = NetTray::new();
-    if let Err(err) = poll_network_manager(&conn, &mut initial.state, &mut arena) {
+    if let Err(err) = poll_network_status(&conn, &mut initial.state) {
         eprintln!("rx-net: initial NetworkManager query failed: {err}");
     }
     initial.refresh_title(&mut arena);
@@ -568,13 +634,16 @@ pub fn run_tray_daemon(once: bool) {
     spawn_dbus_signal_watcher(sig_tx, Arc::clone(&sig_dirty));
 
     loop {
-        let _ = sig_rx.recv_timeout(POLL_INTERVAL);
+        if sig_rx.recv_timeout(POLL_INTERVAL).is_ok() {
+            // Same bounded debounce used by the combined rx-daemon loop.
+            std::thread::sleep(Duration::from_millis(80));
+        }
         // Drain any burst of signals
         while sig_rx.try_recv().is_ok() {}
         sig_dirty.store(false, Ordering::Release);
 
         let mut latest = NetState::new();
-        if poll_network_manager(&conn, &mut latest, &mut arena).is_ok() {
+        if poll_network_status(&conn, &mut latest).is_ok() {
             let new_state = latest.connectivity;
             let new_portal = latest.portal;
             let new_primary = latest.primary_ssid;
@@ -651,6 +720,39 @@ pub fn run_tray_daemon(once: bool) {
 mod tests {
     use super::*;
     use crate::nm::{WifiApSlot, WifiSecurity};
+
+    #[test]
+    fn status_signals_ignore_scan_and_inactive_access_point_noise() {
+        assert!(relevant_status_property(
+            "org.freedesktop.NetworkManager",
+            "Connectivity"
+        ));
+        assert!(relevant_status_property(
+            "org.freedesktop.NetworkManager.Device.Wireless",
+            "ActiveAccessPoint"
+        ));
+        assert!(relevant_status_property(
+            "org.freedesktop.NetworkManager.Device",
+            "State"
+        ));
+        assert!(!relevant_status_property(
+            "org.freedesktop.NetworkManager.AccessPoint",
+            "Strength"
+        ));
+        assert!(!relevant_status_property(
+            "org.freedesktop.NetworkManager.Device.Wireless",
+            "LastScan"
+        ));
+        assert!(!relevant_status_property(
+            "org.freedesktop.NetworkManager.Device.Wireless",
+            "AccessPoints"
+        ));
+        assert!(!relevant_status_property(
+            "org.freedesktop.NetworkManager.Settings.Connection",
+            "Updated"
+        ));
+        assert_eq!(POLL_INTERVAL, Duration::from_secs(60));
+    }
 
     #[test]
     fn tray_key_changes_when_rows_change_without_changing_their_count() {

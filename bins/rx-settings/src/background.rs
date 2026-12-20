@@ -205,6 +205,7 @@ pub(super) struct Discovery {
     pub cursor_themes: Vec<core_arena::InlineStr<64>>,
     pub font_families: Vec<core_arena::InlineStr<64>>,
     pub xkb_layouts: Vec<core_arena::InlineStr<64>>,
+    pub system_keyboard: String,
     pub touchpad_devices: Vec<core_arena::InlineStr<64>>,
     pub backlights: Vec<(core_arena::InlineStr<64>, u32)>,
     pub outputs: core_arena::InlineStr<128>,
@@ -224,6 +225,7 @@ impl Discovery {
             cursor_themes: load_cursor_themes(),
             font_families: load_font_families(),
             xkb_layouts: load_xkb_layouts(),
+            system_keyboard: std::fs::read_to_string("/etc/default/keyboard").unwrap_or_default(),
             touchpad_devices: load_touchpad_devices(),
             backlights: load_backlights(),
             outputs: read_connected_outputs(),
@@ -238,6 +240,9 @@ impl Discovery {
 }
 
 pub(super) type BacklightReadWorker = Worker<u64, (u64, Vec<(core_arena::InlineStr<64>, u32)>)>;
+
+pub(super) type LocaleInstallWorker =
+    Worker<(), Result<Vec<core_arena::InlineStr<64>>, &'static str>>;
 
 #[cfg(test)]
 mod tests {

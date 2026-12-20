@@ -51,6 +51,9 @@ class InstallTests(unittest.TestCase):
                      "arenade-start"):
             self.write("dist/" + name, "#!/bin/sh\nexit 0\n", executable=True)
         self.write("dist/terminal.conf", "fixture\n")
+        for face in ("Regular", "Bold", "Italic", "BoldItalic"):
+            self.write(f"assets/fonts/Hack/HackNerdFont-{face}.ttf", f"font-{face}\n")
+        self.write("assets/fonts/Hack/LICENSE.md", "font license\n")
         self.stub = self.write("fixture-binary", '''#!/bin/sh
 printf '%s %s\n' "$(basename "$0")" "$*" >> "$MOCK_LOG"
 if [ "$(basename "$0")" = rx-clip ] && [ "$1" = --self-test ] && [ "${MOCK_CLIP_SELF_TEST_FAILURE:-0}" = 1 ]; then
@@ -315,6 +318,25 @@ shutil.copy2(root / 'fixture-binary', root / 'target/release/arenade')
             launcher.read_text(),
         )
 
+    def test_invalid_binary_preserves_existing_installation_and_configuration(self):
+        binary = self.repo / "target/release/arenade"
+        binary.write_bytes(bytes(128))
+        binary.chmod(0o755)
+        installed = self.home / ".local/bin/arenade"
+        installed.parent.mkdir(parents=True)
+        installed.write_text("existing installation\n")
+        config = self.home / ".config/arenade/config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text("# existing configuration\n")
+
+        output = self.run_install("--no-build", "--user-only", success=False)
+
+        self.assertIn("no se reemplazó la instalación existente", output)
+        self.assertEqual(installed.read_text(), "existing installation\n")
+        self.assertEqual(config.read_text(), "# existing configuration\n")
+        self.assertFalse(list(installed.parent.glob(".arenade-install.*")))
+        self.assertFalse((self.home / ".local/state/arenade/install-backups").exists())
+
     def test_rx_clip_self_test_failure_aborts_install_and_skips_reload(self):
         self.env["MOCK_CLIP_SELF_TEST_FAILURE"] = "1"
         self.env["XDG_CURRENT_DESKTOP"] = "ArenaDE"
@@ -356,6 +378,21 @@ shutil.copy2(root / 'fixture-binary', root / 'target/release/arenade')
 
         updated = config.read_text()
         self.assertIn('session_modules = "rx-bg,rx-panel,rx-notify,rx-clip"', updated)
+
+    def test_bundled_nerd_fonts_installed_without_apt_and_repaired(self):
+        # Ubuntu's fonts-hack package is not the patched Nerd Font family.
+        self.run_install("--no-build", "--user-only")
+        font_dir = self.home / ".local/share/fonts/NerdFonts"
+        for face in ("Regular", "Bold", "Italic", "BoldItalic"):
+            font = font_dir / f"HackNerdFont-{face}.ttf"
+            self.assertEqual(font.read_text(), f"font-{face}\n")
+            font.write_text("broken")
+        self.assertEqual((font_dir / "Hack-LICENSE.md").read_text(), "font license\n")
+        self.run_install("--no-build", "--user-only")
+        for face in ("Regular", "Bold", "Italic", "BoldItalic"):
+            self.assertEqual((font_dir / f"HackNerdFont-{face}.ttf").read_text(),
+                             f"font-{face}\n")
+        self.assertNotIn("apt-get", (self.base / "calls").read_text())
 
 
 if __name__ == "__main__":

@@ -221,53 +221,6 @@ pub fn run_main() {
     let mut next_mount = now + rx_mount::POLL_FALLBACK_INTERVAL;
 
     loop {
-        let _control_server =
-            core_ui::control::default_control_socket_path().and_then(|sock_path| {
-                let inspect_line = format!(
-            "OK modules=power:{},net:{},audio:{},mount:{},polkit:{},globalkeys:{} schema={}",
-            enabled.power,
-            enabled.net,
-            enabled.audio,
-            enabled.mount,
-            enabled.polkit,
-            enabled.globalkeys,
-            core_ui::config::CONFIG_SCHEMA_VERSION,
-        );
-                match core_ui::control::ControlServer::start(sock_path, move |req| {
-                    if req == "inspect" {
-                        return inspect_line.clone();
-                    }
-                    if let Some(cmd_id) = req.strip_prefix("exec ") {
-                        let Some(spec) = core_ui::commands::find_command(cmd_id) else {
-                            return "ERR unknown command".to_string();
-                        };
-                        if spec.id == "session.lock" {
-                            let _ = core_ui::config::spawn_screen_locker();
-                            return format!("OK spawned {}", spec.id);
-                        }
-                        if let Some(args) = core_ui::security::split_command(spec.exec) {
-                            let mut cmd = core_ui::applet_command(&args[0]);
-                            cmd.args(&args[1..])
-                                .stdin(std::process::Stdio::null())
-                                .stdout(std::process::Stdio::null())
-                                .stderr(std::process::Stdio::null());
-                            if cmd.spawn().is_ok() {
-                                return format!("OK spawned {}", spec.id);
-                            }
-                            return format!("ERR spawn failed {}", spec.id);
-                        }
-                        return "ERR invalid command".to_string();
-                    }
-                    "ERR unknown method".to_string()
-                }) {
-                    Ok(srv) => Some(srv),
-                    Err(err) => {
-                        eprintln!("rx-daemon: control socket unavailable: {err}");
-                        None
-                    }
-                }
-            });
-
         let now = Instant::now();
         let mut next_due = now + Duration::from_secs(60);
         if power.is_some() {

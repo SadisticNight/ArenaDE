@@ -3,7 +3,6 @@ set -eu
 trap '' HUP
 
 export PATH="$HOME/.local/bin:$PATH"
-export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 export XDG_CURRENT_DESKTOP="ArenaDE"
 export XDG_SESSION_TYPE="wayland"
 export MOZ_ENABLE_WAYLAND=1
@@ -12,8 +11,6 @@ export QT_QPA_PLATFORM="wayland;xcb"
 if [ ! -d /sys/module/vmwgfx ]; then
     export ELECTRON_OZONE_PLATFORM_HINT="${ELECTRON_OZONE_PLATFORM_HINT:-auto}"
 fi
-export GIO_USE_VFS="local"
-export GVFS_DISABLE_FUSE=1
 export NO_AT_BRIDGE=1
 export GTK_USE_PORTAL=1
 export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=0
@@ -83,7 +80,7 @@ if command -v dbus-update-activation-environment >/dev/null 2>&1; then
     dbus-update-activation-environment \
         WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE \
         MOZ_ENABLE_WAYLAND MOZ_GTK_TITLEBAR_DECORATION \
-        GIO_USE_VFS GVFS_DISABLE_FUSE NO_AT_BRIDGE GTK_USE_PORTAL \
+        NO_AT_BRIDGE GTK_USE_PORTAL \
         QT_LINUX_ACCESSIBILITY_ALWAYS_ON QT_QPA_PLATFORM ELECTRON_OZONE_PLATFORM_HINT \
         QT_QPA_PLATFORMTHEME GTK_THEME XCURSOR_THEME XCURSOR_SIZE >/dev/null ||
         echo "ArenaDE aviso: no se pudo actualizar el entorno de activación D-Bus." >&2

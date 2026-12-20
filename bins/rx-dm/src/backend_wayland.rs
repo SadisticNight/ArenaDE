@@ -549,10 +549,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandState {
                     KeyAction::None => {}
                 }
             }
-            wl_pointer::Event::Button { .. } => {
-                if state.session.wake_prompt() {
-                    state.needs_redraw = true;
-                }
+            wl_pointer::Event::Button { .. } if state.session.wake_prompt() => {
+                state.needs_redraw = true;
             }
             _ => {}
         }

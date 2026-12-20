@@ -178,7 +178,9 @@ fn resolve_app_icon_in_dirs(app_id: &str, dirs: &[std::path::PathBuf]) -> IconRe
         return IconRef::from_str_truncate("application-x-executable");
     }
     let raw_trimmed = app_id.trim();
-    let raw_stem = if raw_trimmed.len() >= 8 && raw_trimmed[raw_trimmed.len() - 8..].eq_ignore_ascii_case(".desktop") {
+    let raw_stem = if raw_trimmed.len() >= 8
+        && raw_trimmed[raw_trimmed.len() - 8..].eq_ignore_ascii_case(".desktop")
+    {
         &raw_trimmed[..raw_trimmed.len() - 8]
     } else {
         raw_trimmed
@@ -227,7 +229,8 @@ fn resolve_app_icon_in_dirs(app_id: &str, dirs: &[std::path::PathBuf]) -> IconRe
                 .and_then(|s| s.to_str())
                 .is_some_and(|stem| wm_class_matches(stem, raw_trimmed));
             if let Ok(raw) = std::fs::read_to_string(&path) {
-                if let Some(icon) = parse_desktop_icon(&raw, (!stem_matches).then_some(raw_trimmed)) {
+                if let Some(icon) = parse_desktop_icon(&raw, (!stem_matches).then_some(raw_trimmed))
+                {
                     return icon;
                 }
             }
@@ -342,7 +345,8 @@ fn find_vbox_os_type(vm_name: &str, config_dir: &std::path::Path) -> Option<Stri
     const MAX_VBOX_FILE_BYTES: usize = 256 * 1024;
     const MAX_FALLBACK_ENTRIES: usize = 64;
 
-    let global_xml = read_bounded_regular_file(&config_dir.join("VirtualBox.xml"), MAX_VBOX_GLOBAL_BYTES)?;
+    let global_xml =
+        read_bounded_regular_file(&config_dir.join("VirtualBox.xml"), MAX_VBOX_GLOBAL_BYTES)?;
     let start = global_xml.find("<MachineRegistry")?;
     let tail = &global_xml[start..];
     let end = tail.find("</MachineRegistry>").unwrap_or(tail.len());
@@ -449,8 +453,7 @@ fn map_vm_name_keyword(vm_name: &str) -> Option<&'static str> {
     } else if lower.contains("opensuse") || lower.contains("suse") {
         Some("vbox-opensuse")
     } else if [
-        "linux", "redhat", "rhel", "centos", "rocky", "alma", "gentoo", "manjaro", "mint",
-        "parrot",
+        "linux", "redhat", "rhel", "centos", "rocky", "alma", "gentoo", "manjaro", "mint", "parrot",
     ]
     .iter()
     .any(|kw| lower.contains(kw))
@@ -730,15 +733,19 @@ fn pinned_matches(pin: &QuickLaunchEntry, win: &ToplevelSlot) -> bool {
     let app_leaf = normalized_app_leaf(raw_app);
     let app_alias = canonical_app_alias(raw_app);
     let cmd_norm = normalize_app_id(cmd);
-    pin_token_matches(pin.desktop_id.as_str(), raw_app, app_norm, app_leaf, app_alias)
-        || pin_token_matches(
-            pin.startup_wm_class.as_str(),
-            raw_app,
-            app_norm,
-            app_leaf,
-            app_alias,
-        )
-        || pin_token_matches(cmd, raw_app, app_norm, app_leaf, app_alias)
+    pin_token_matches(
+        pin.desktop_id.as_str(),
+        raw_app,
+        app_norm,
+        app_leaf,
+        app_alias,
+    ) || pin_token_matches(
+        pin.startup_wm_class.as_str(),
+        raw_app,
+        app_norm,
+        app_leaf,
+        app_alias,
+    ) || pin_token_matches(cmd, raw_app, app_norm, app_leaf, app_alias)
         || (cmd_norm == "rx-fm" && app_norm == "org.arenade.rx-fm")
         || (app_norm.eq_ignore_ascii_case(BURP_WINDOW_CLASS)
             && (cmd_norm.eq_ignore_ascii_case("burpsuite")
@@ -993,12 +1000,12 @@ impl SysStatsState {
     }
 
     fn read_kb_layout(&mut self) {
-        if let Some(code) = read_kde_kb_layout() {
-            self.kb_layout = code;
-            return;
-        }
         if let Some(code) = core_ui::keyboard::configured_primary_layout() {
             self.kb_layout = InlineStr::from_str_truncate(&code.to_ascii_uppercase());
+            return;
+        }
+        if let Some(code) = read_kde_kb_layout() {
+            self.kb_layout = code;
             return;
         }
         if let Ok(out) = Command::new("setxkbmap").arg("-query").output() {
@@ -1376,13 +1383,15 @@ impl StatusNotifierWatcherIface {
                 list.push(full.clone());
             }
         }
-        let _ = self.tx.send(TrayWatcherEvent::Upsert(Box::new(TrayItemSlot {
-            service: InlineStr::from_str_truncate(&full),
-            item_id: InlineStr::new(),
-            title: label,
-            icon_name: InlineStr::new(),
-            menu_path: InlineStr::new(),
-        })));
+        let _ = self
+            .tx
+            .send(TrayWatcherEvent::Upsert(Box::new(TrayItemSlot {
+                service: InlineStr::from_str_truncate(&full),
+                item_id: InlineStr::new(),
+                title: label,
+                icon_name: InlineStr::new(),
+                menu_path: InlineStr::new(),
+            })));
         let _ = self.notify_tx.send(());
     }
 
@@ -1859,7 +1868,15 @@ pub(crate) struct KeyboardLayout {
 
 pub(crate) fn keyboard_layouts() -> ([KeyboardLayout; 16], usize, usize) {
     let mut rows = [KeyboardLayout::default(); 16];
-    if let Ok(conn) = zbus::blocking::Connection::session() {
+    // A desktop service left on the session bus must not override the
+    // compositor that owns this Wayland keyboard.
+    let native = std::env::var_os("LABWC_PID").is_some() || core_ui::keyboard::cosmic_session();
+    let kde = if native {
+        None
+    } else {
+        zbus::blocking::Connection::session().ok()
+    };
+    if let Some(conn) = kde {
         if let Ok(reply) = conn.call_method(
             Some("org.kde.keyboard"),
             "/Layouts",
@@ -1890,7 +1907,7 @@ pub(crate) fn keyboard_layouts() -> ([KeyboardLayout; 16], usize, usize) {
             }
         }
     }
-    let cfg = ArenaConfig::load_or_default();
+    let cfg = core_ui::keyboard::configured_keyboard();
     let mut len = 0;
     for code in cfg
         .kb_layout
@@ -1919,7 +1936,15 @@ pub(crate) fn keyboard_layouts() -> ([KeyboardLayout; 16], usize, usize) {
 }
 
 pub(crate) fn select_keyboard_layout(index: usize, code: &str) -> bool {
-    if let Ok(conn) = zbus::blocking::Connection::session() {
+    // A desktop service left on the session bus must not override the
+    // compositor that owns this Wayland keyboard.
+    let native = std::env::var_os("LABWC_PID").is_some() || core_ui::keyboard::cosmic_session();
+    let kde = if native {
+        None
+    } else {
+        zbus::blocking::Connection::session().ok()
+    };
+    if let Some(conn) = kde {
         if let Ok(reply) = conn.call_method(
             Some("org.kde.keyboard"),
             "/Layouts",
@@ -2194,16 +2219,13 @@ impl PanelLayerApp {
                 let worker_waker = Arc::clone(&stats_waker);
                 std::thread::spawn(move || {
                     let mut state = SysStatsState::new(true);
-                    let network_connection = zbus::blocking::Connection::system().ok();
                     let mut last_sent: Option<SysStatsState> = None;
                     let mut last_clock_modified: Option<std::time::SystemTime> = None;
                     let mut clock_initialized = false;
                     loop {
                         state.poll_if_due();
                         state.target = network::load_target();
-                        if let Some(conn) = &network_connection {
-                            state.networks = network::Snapshot::read(conn);
-                        }
+                        state.networks = network::Snapshot::read();
                         let modified = clock::ClockConfig::path()
                             .and_then(|p| std::fs::metadata(p).ok())
                             .and_then(|m| m.modified().ok());
@@ -2213,8 +2235,9 @@ impl PanelLayerApp {
                         } else {
                             None
                         };
-                        let stats_changed =
-                            last_sent.as_ref().is_none_or(|prev| state.changed_from(prev));
+                        let stats_changed = last_sent
+                            .as_ref()
+                            .is_none_or(|prev| state.changed_from(prev));
                         if stats_changed || clock_update.is_some() {
                             let had_clock = clock_update.is_some();
                             match tx.try_send(StatsUpdate {
@@ -2688,8 +2711,8 @@ impl PanelLayerApp {
         let shows_seconds = self.clock_config.shows_seconds();
         let (h, m, s) = self.clock_timezones[self.clock_zone].now_local_hms();
         let key = (h, m, if shows_seconds { s } else { 0 });
-        let changed =
-            self.plugins[..self.plugins_len].contains(&PanelPlugin::Clock) && self.last_clock != key;
+        let changed = self.plugins[..self.plugins_len].contains(&PanelPlugin::Clock)
+            && self.last_clock != key;
         self.last_clock = key;
         changed
     }
@@ -5351,10 +5374,8 @@ impl LayerAppHandler for PanelLayerApp {
                             self.load_ql_add_candidates();
                             let h = ((self.ql_add_len.max(1) as u32) * 28 + 12).min(410);
                             self.popup_state = PanelPopupState::QuickLaunchAdd;
-                            self.pending_popup = Some(PopupCommand::Open(PopupRequest {
-                                height: h,
-                                ..req
-                            }));
+                            self.pending_popup =
+                                Some(PopupCommand::Open(PopupRequest { height: h, ..req }));
                             return false;
                         }
                         2 if q_idx < self.quicklaunch_len => {
@@ -5784,10 +5805,9 @@ impl LayerAppHandler for PanelLayerApp {
                         self.popup_state = PanelPopupState::None;
                         return false;
                     } else if has_parent && idx == 2 {
-                        if let Some(parent_path) =
-                            std::path::Path::new(self.dir_menu_path.as_str())
-                                .parent()
-                                .map(|p| InlineStr::<192>::from_str_truncate(&p.to_string_lossy()))
+                        if let Some(parent_path) = std::path::Path::new(self.dir_menu_path.as_str())
+                            .parent()
+                            .map(|p| InlineStr::<192>::from_str_truncate(&p.to_string_lossy()))
                         {
                             if self.stats.live_system {
                                 self.panel_io.request_dir_menu(parent_path, None);
@@ -7251,10 +7271,7 @@ fn parse_dbusmenu_children(
     len
 }
 
-fn run_dbusmenu_worker(
-    cmd_rx: mpsc::Receiver<DbusMenuCmd>,
-    tx: WakingSender<TrayWatcherEvent>,
-) {
+fn run_dbusmenu_worker(cmd_rx: mpsc::Receiver<DbusMenuCmd>, tx: WakingSender<TrayWatcherEvent>) {
     let conn = match zbus::blocking::Connection::session() {
         Ok(c) => c,
         Err(err) => {
@@ -7643,10 +7660,7 @@ fn sync_kwin_desktops(vdm: &zbus::blocking::Proxy<'_>) -> (Vec<String>, usize) {
     (uuids, current_idx)
 }
 
-fn run_kwin_pager_worker(
-    desktop_rx: mpsc::Receiver<usize>,
-    tx: WakingSender<TrayWatcherEvent>,
-) {
+fn run_kwin_pager_worker(desktop_rx: mpsc::Receiver<usize>, tx: WakingSender<TrayWatcherEvent>) {
     if desktops::labwc_session() {
         desktops::run_labwc_worker(desktop_rx);
         return;
@@ -9668,19 +9682,14 @@ mod tests {
     }
 
     fn temp_vbox_dir(label: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "arenade-rx-panel-{label}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("arenade-rx-panel-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
-    fn write_vbox_fixture(
-        config_dir: &std::path::Path,
-        machines: &[(&str, &str, &str)],
-    ) {
+    fn write_vbox_fixture(config_dir: &std::path::Path, machines: &[(&str, &str, &str)]) {
         let mut entries = String::new();
         for (idx, (name, rel_path, os_type)) in machines.iter().enumerate() {
             let vbox_path = config_dir.join(rel_path);
@@ -9755,10 +9764,7 @@ mod tests {
     #[test]
     fn vm_title_transition_recalculates_icon_and_state_change_preserves_it() {
         let dir = temp_vbox_dir("vm-title-transition");
-        write_vbox_fixture(
-            &dir,
-            &[("Debian", "VMs/Debian/Debian.vbox", "Debian_64")],
-        );
+        write_vbox_fixture(&dir, &[("Debian", "VMs/Debian/Debian.vbox", "Debian_64")]);
 
         let (_tx, rx) = mpsc::channel();
         let mut panel = PanelLayerApp::new(rx);
@@ -9891,7 +9897,8 @@ mod tests {
     fn quicklaunch_and_taskbar_preserve_long_paths_and_autorepair_truncated_pins() {
         let dir = std::env::temp_dir().join(format!("rx-panel-long-ql-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let icon_dir = dir.join("home/usuario_muy_largo_ubuntu/.local/share/icons/hicolor/256x256/apps");
+        let icon_dir =
+            dir.join("home/usuario_muy_largo_ubuntu/.local/share/icons/hicolor/256x256/apps");
         std::fs::create_dir_all(&icon_dir).unwrap();
         let long_icon = icon_dir.join("antigravity.png");
         let long_icon_str = long_icon.to_str().unwrap();
@@ -9957,20 +9964,37 @@ mod tests {
 
         let dirs = [dir.clone()];
         for app_id in ["antigravity-app", "com.google.antigravity"] {
-            assert_eq!(resolve_app_icon_in_dirs(app_id, &dirs).as_str(), "antigravity");
+            assert_eq!(
+                resolve_app_icon_in_dirs(app_id, &dirs).as_str(),
+                "antigravity"
+            );
         }
         for app_id in ["com.openai.chatgpt", "openai-codex-electron"] {
             assert_eq!(resolve_app_icon_in_dirs(app_id, &dirs).as_str(), "chatgpt");
         }
 
         // Even without any .desktop file, fallback normalizes -app, reverse-DNS, and aliases.
-        assert_eq!(resolve_app_icon_in_dirs("antigravity-app", &[]).as_str(), "antigravity");
-        assert_eq!(resolve_app_icon_in_dirs("com.google.antigravity", &[]).as_str(), "antigravity");
-        assert_eq!(resolve_app_icon_in_dirs("com.openai.chatgpt", &[]).as_str(), "chatgpt");
-        assert_eq!(resolve_app_icon_in_dirs("openai-codex-electron", &[]).as_str(), "chatgpt");
+        assert_eq!(
+            resolve_app_icon_in_dirs("antigravity-app", &[]).as_str(),
+            "antigravity"
+        );
+        assert_eq!(
+            resolve_app_icon_in_dirs("com.google.antigravity", &[]).as_str(),
+            "antigravity"
+        );
+        assert_eq!(
+            resolve_app_icon_in_dirs("com.openai.chatgpt", &[]).as_str(),
+            "chatgpt"
+        );
+        assert_eq!(
+            resolve_app_icon_in_dirs("openai-codex-electron", &[]).as_str(),
+            "chatgpt"
+        );
 
-        let antigravity_pin = parse_desktop_quicklaunch(dir.join("antigravity.desktop").to_str().unwrap()).unwrap();
-        let chatgpt_pin = parse_desktop_quicklaunch(dir.join("chatgpt.desktop").to_str().unwrap()).unwrap();
+        let antigravity_pin =
+            parse_desktop_quicklaunch(dir.join("antigravity.desktop").to_str().unwrap()).unwrap();
+        let chatgpt_pin =
+            parse_desktop_quicklaunch(dir.join("chatgpt.desktop").to_str().unwrap()).unwrap();
         let mut win = ToplevelSlot {
             capture_handle: InlineStr::new(),
             id: InlineStr::from_str_truncate("w1"),

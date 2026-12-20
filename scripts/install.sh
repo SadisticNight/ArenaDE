@@ -96,6 +96,22 @@ else
     echo "=== [1/4] Usando ./target/release/arenade existente (--no-build) ==="
 fi
 
+# Validate an independent staged copy before replacing the running installation.
+# An interrupted linker can leave an executable-sized file with an invalid header;
+# Cargo's cached output and the executable permission bit do not prove validity.
+BIN_DIR="$HOME/.local/bin"
+mkdir -p "$BIN_DIR"
+STAGED_BIN_DIR="$(mktemp -d "$BIN_DIR/.arenade-install.XXXXXX")"
+trap 'rm -rf "$STAGED_BIN_DIR"' EXIT
+trap 'exit 1' HUP INT TERM
+install -m755 "./target/release/arenade" "$STAGED_BIN_DIR/arenade"
+ln -s arenade "$STAGED_BIN_DIR/rx-clip"
+if ! "$STAGED_BIN_DIR/rx-clip" --self-test >/dev/null; then
+    echo "Error: falló la autocomprobación de rx-clip en el binario preparado; no se reemplazó la instalación existente." >&2
+    echo "Si el artefacto está dañado, ejecuta cargo clean -p arenade --release y vuelve a instalar sin --no-build." >&2
+    exit 1
+fi
+
 # Back up existing appearance/configuration before the sync or an explicit --wm update.
 CONFIG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
 BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/arenade/install-backups/$(date +%Y%m%d-%H%M%S)-$$"
@@ -133,7 +149,7 @@ MENU_ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/arenade/menu-icons"
 mkdir -p "$MENU_ICON_DIR"
 install -m644 "$ROOT_DIR"/assets/icons/fluent-menu/*.svg "$ROOT_DIR"/assets/icons/fluent-menu/LICENSE "$MENU_ICON_DIR/"
 
-install -m755 "./target/release/arenade" "$BIN_DIR/arenade"
+mv -f "$STAGED_BIN_DIR/arenade" "$BIN_DIR/arenade"
 if [ -f "$ROOT_DIR/dist/tarenaconf" ]; then
     install -m755 "$ROOT_DIR/dist/tarenaconf" "$BIN_DIR/tarenaconf"
 fi
@@ -142,6 +158,15 @@ install -m755 "$ROOT_DIR/dist/arenade-limit" "$BIN_DIR/arenade-limit"
 install -m755 "$ROOT_DIR/dist/target" "$BIN_DIR/target"
 install -m755 "$ROOT_DIR/dist/arenade-limit-ui" "$BIN_DIR/arenade-limit-ui"
 install -m755 "$ROOT_DIR/dist/arenade-refresh-display" "$BIN_DIR/arenade-refresh-display"
+
+# Keep this path aligned with TextEngine's direct user-font lookup. Ship the
+# patched fonts locally: fonts-hack from APT does not contain Nerd Font glyphs.
+FONT_DIR="$HOME/.local/share/fonts/NerdFonts"
+install -d "$FONT_DIR"
+for face in Regular Bold Italic BoldItalic; do
+    install -m644 "$ROOT_DIR/assets/fonts/Hack/HackNerdFont-$face.ttf" "$FONT_DIR/"
+done
+install -m644 "$ROOT_DIR/assets/fonts/Hack/LICENSE.md" "$FONT_DIR/Hack-LICENSE.md"
 
 # Seed terminal appearance without replacing the user's settings.
 TERMINAL_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/arenade"

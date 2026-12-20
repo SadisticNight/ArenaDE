@@ -11,3 +11,4 @@ zbus.workspace = true
 
 tiny-skia.workspace = true
 rustix = { version = "1.1", features = ["event"] }
+if-addrs = "0.13"

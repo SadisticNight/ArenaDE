@@ -2,8 +2,7 @@
 
 use core_arena::InlineStr;
 use std::collections::HashMap;
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::blocking::Proxy;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Row {
@@ -27,67 +26,38 @@ impl Snapshot {
         rows.iter().find(|row| row.wired).or_else(|| rows.first())
     }
 
-    pub fn read(conn: &Connection) -> Self {
+    /// Kernel interface snapshot; no NetworkManager calls or subprocesses.
+    pub fn read() -> Self {
         let mut result = Self::default();
-        let Ok(manager) = Proxy::new(
-            conn,
-            "org.freedesktop.NetworkManager",
-            "/org/freedesktop/NetworkManager",
-            "org.freedesktop.NetworkManager",
-        ) else {
+        let Ok(interfaces) = if_addrs::get_if_addrs() else {
             return result;
         };
-        let Ok(devices) = manager.call::<_, _, Vec<OwnedObjectPath>>("GetDevices", &()) else {
-            return result;
-        };
-        for path in devices {
+        for interface in interfaces {
             if result.len == result.rows.len() {
                 break;
             }
-            let Ok(device) = Proxy::new(
-                conn,
-                "org.freedesktop.NetworkManager",
-                path.as_str(),
-                "org.freedesktop.NetworkManager.Device",
-            ) else {
-                continue;
-            };
-            let kind = device.get_property::<u32>("DeviceType").unwrap_or(0);
-            if kind == 32 {
-                continue;
-            } // Loopback.
-            let Ok(name) = device.get_property::<String>("Interface") else {
-                continue;
-            };
-            let Ok(ip_path) = device.get_property::<OwnedObjectPath>("Ip4Config") else {
-                continue;
-            };
-            if ip_path.as_str() == "/" {
+            if interface.is_loopback()
+                || result.rows[..result.len]
+                    .iter()
+                    .any(|row| row.name.as_str() == interface.name)
+            {
                 continue;
             }
-            let Ok(ip) = Proxy::new(
-                conn,
-                "org.freedesktop.NetworkManager",
-                ip_path.as_str(),
-                "org.freedesktop.NetworkManager.IP4Config",
-            ) else {
+            let std::net::IpAddr::V4(address) = interface.ip() else {
                 continue;
             };
-            let Ok(addresses) = ip.get_property::<Vec<HashMap<String, OwnedValue>>>("AddressData")
-            else {
+            if address.is_unspecified() {
                 continue;
-            };
-            let Some(address) = addresses.iter().find_map(|entry| {
-                entry
-                    .get("address")
-                    .and_then(|v| v.downcast_ref::<&str>().ok())
-            }) else {
-                continue;
-            };
+            }
+            let name = &interface.name;
+            let base = std::path::Path::new("/sys/class/net").join(name);
+            let wired = std::fs::read_to_string(base.join("type")).is_ok_and(|s| s.trim() == "1")
+                && !base.join("wireless").exists()
+                && base.join("device").exists();
             result.rows[result.len] = Row {
-                name: InlineStr::from_str_truncate(&name),
-                address: InlineStr::from_str_truncate(address),
-                wired: kind == 1,
+                name: InlineStr::from_str_truncate(name),
+                address: InlineStr::from_str_truncate(&address.to_string()),
+                wired,
             };
             result.len += 1;
         }

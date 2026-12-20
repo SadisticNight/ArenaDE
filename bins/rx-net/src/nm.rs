@@ -122,7 +122,7 @@ impl WifiSecurity {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ActiveConnSlot {
     pub id: InlineStr<64>,
     pub uuid: InlineStr<40>,
@@ -712,6 +712,95 @@ fn dbus_name_has_owner(conn: &Connection, name: &str) -> bool {
         &(name,)
     );
     res.unwrap_or(false)
+}
+
+/// Bounded status query for the always-running tray. Inventory, saved profiles,
+/// IP configuration, BlueZ and ModemManager belong to the on-demand editor.
+/// Signal-strength changes are sampled only for the active AP by the fallback.
+pub fn poll_network_status(conn: &Connection, net: &mut NetState) -> zbus::Result<()> {
+    const SERVICE: &str = "org.freedesktop.NetworkManager";
+    let props = dbus_get_all(conn, SERVICE, "/org/freedesktop/NetworkManager", SERVICE)?;
+    *net = NetState::new();
+    net.connectivity = NmConnectivityState::from_nm_u32(extract_u32(&props, "State", 0));
+    net.portal = NmPortalState::from_nm_u32(extract_u32(&props, "Connectivity", 0));
+    net.networking_enabled = extract_bool(&props, "NetworkingEnabled", true);
+    net.wireless_enabled = extract_bool(&props, "WirelessEnabled", true);
+    net.wwan_enabled = extract_bool(&props, "WwanEnabled", true);
+    net.primary_type = InlineStr::from_str_truncate(&extract_str(&props, "PrimaryConnectionType"));
+    let primary = extract_obj_path(&props, "PrimaryConnection");
+    for path in extract_obj_paths(&props, "ActiveConnections") {
+        let Ok(active) = dbus_get_all(
+            conn,
+            SERVICE,
+            path.as_str(),
+            "org.freedesktop.NetworkManager.Connection.Active",
+        ) else {
+            continue;
+        };
+        let kind = extract_str(&active, "Type");
+        let is_vpn =
+            extract_bool(&active, "Vpn", false) || matches!(kind.as_str(), "vpn" | "wireguard");
+        net.has_vpn |= is_vpn;
+        let slot = ActiveConnSlot {
+            id: InlineStr::from_str_truncate(&extract_str(&active, "Id")),
+            uuid: InlineStr::from_str_truncate(&extract_str(&active, "Uuid")),
+            kind: InlineStr::from_str_truncate(&kind),
+            path: InlineStr::from_str_truncate(path.as_str()),
+            is_vpn,
+            ..Default::default()
+        };
+        let _ = net.conns.insert(slot);
+    }
+    for path in extract_obj_paths(&props, "Devices") {
+        let Ok(device) = dbus_get_all(
+            conn,
+            SERVICE,
+            path.as_str(),
+            "org.freedesktop.NetworkManager.Device",
+        ) else {
+            continue;
+        };
+        if extract_u32(&device, "DeviceType", 0) != 2 {
+            continue;
+        }
+        if net.wifi_dev_path.is_empty() {
+            net.wifi_dev_path = InlineStr::from_str_truncate(path.as_str());
+        }
+        // Only read signal strength for the primary Wi-Fi connection.
+        if extract_obj_path(&device, "ActiveConnection") != primary {
+            continue;
+        }
+        let Some(ap) = dbus_get_prop::<OwnedObjectPath>(
+            conn,
+            SERVICE,
+            path.as_str(),
+            "org.freedesktop.NetworkManager.Device.Wireless",
+            "ActiveAccessPoint",
+        ) else {
+            continue;
+        };
+        if ap.as_str() == "/" {
+            continue;
+        }
+        let Ok(ap_props) = dbus_get_all(
+            conn,
+            SERVICE,
+            ap.as_str(),
+            "org.freedesktop.NetworkManager.AccessPoint",
+        ) else {
+            continue;
+        };
+        let ssid = ap_props
+            .get("Ssid")
+            .and_then(|v| <Vec<u8>>::try_from(v.clone()).ok())
+            .unwrap_or_default();
+        net.primary_ssid = InlineStr::from_str_truncate(&String::from_utf8_lossy(&ssid));
+        net.primary_wifi_strength = ap_props
+            .get("Strength")
+            .and_then(|v| v.downcast_ref::<u8>().ok())
+            .unwrap_or(0);
+    }
+    Ok(())
 }
 
 pub fn poll_network_manager(

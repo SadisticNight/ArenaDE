@@ -5,7 +5,7 @@
 //! tint fallback for virtual GPUs (`vmwgfx`), plus output management
 //! (projection modes and display scale / magnifier).
 
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,45 @@ use wayland_protocols_wlr::output_management::v1::client::{
 };
 
 const WAYLAND_TIMEOUT: Duration = Duration::from_millis(800);
+
+fn gamma_table_file(table: &[u8]) -> std::io::Result<std::fs::File> {
+    let mut file = tempfile::tempfile()?;
+    file.write_all(table)?;
+    file.flush()?;
+    // set_gamma reads from the descriptor's current offset, shared with the
+    // compositor. Sending it at EOF causes an invalid_gamma protocol error.
+    file.rewind()?;
+    Ok(file)
+}
+
+fn prefer_overlay_for_drm(root: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    let mut found = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(|name| {
+            name.strip_prefix("card").is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        }) {
+            continue;
+        }
+        // VMware can accept a gamma LUT without changing the displayed image.
+        // Use the compositor's overlay path on VMware-only machines, rather
+        // than treating protocol acceptance as proof of a visible effect.
+        let driver = std::fs::read_link(entry.path().join("device/driver"));
+        if !driver
+            .ok()
+            .is_some_and(|path| path.file_name().is_some_and(|name| name == "vmwgfx"))
+        {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
 
 /// Builds a 3-channel (R, G, B) 16-bit gamma ramp table of `size` entries per
 /// channel, encoded as little-endian `u16` bytes.
@@ -405,11 +444,13 @@ impl WlrGammaState {
         if state.manager.is_none() && !has_overlay {
             return None;
         }
+        let gamma_unsupported =
+            has_overlay && prefer_overlay_for_drm(std::path::Path::new("/sys/class/drm"));
         Some(Self {
             conn,
             queue,
             state,
-            gamma_unsupported: false,
+            gamma_unsupported,
         })
     }
 
@@ -464,12 +505,9 @@ impl WlrGammaState {
                 continue;
             }
             let table = build_gamma_table(size as usize, brightness_pct, night_light, color_filter);
-            let Ok(mut file) = tempfile::tempfile() else {
+            let Ok(file) = gamma_table_file(&table) else {
                 continue;
             };
-            if file.write_all(&table).is_err() || file.flush().is_err() {
-                continue;
-            }
             ctrl.set_gamma(file.as_fd());
             applied_any = true;
         }
@@ -987,6 +1025,42 @@ pub fn set_wlr_primary_scale(zoomed: bool) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vmware_uses_overlay_without_misclassifying_connectors_or_physical_gpus() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        assert!(!prefer_overlay_for_drm(root.path()));
+        std::fs::create_dir_all(root.path().join("card0/device")).unwrap();
+        symlink("/drivers/vmwgfx", root.path().join("card0/device/driver")).unwrap();
+        std::fs::create_dir(root.path().join("card0-Virtual-1")).unwrap();
+        std::fs::create_dir(root.path().join("renderD128")).unwrap();
+        assert!(prefer_overlay_for_drm(root.path()));
+        std::fs::create_dir_all(root.path().join("card1/device")).unwrap();
+        symlink("/drivers/i915", root.path().join("card1/device/driver")).unwrap();
+        assert!(!prefer_overlay_for_drm(root.path()));
+        std::fs::remove_file(root.path().join("card1/device/driver")).unwrap();
+        assert!(!prefer_overlay_for_drm(root.path()));
+    }
+
+    #[test]
+    fn gamma_descriptor_delivers_complete_ramps_from_current_offset() {
+        use std::io::Read;
+
+        for (brightness, night, filter) in
+            [(100, true, false), (45, true, false), (100, false, true)]
+        {
+            let table = build_gamma_table(256, brightness, night, filter);
+            let file = gamma_table_file(&table).unwrap();
+            // A duplicate shares the offset, just like the fd passed over Wayland.
+            let mut compositor_fd = file.try_clone().unwrap();
+            let mut received = vec![0; table.len()];
+            compositor_fd.read_exact(&mut received).unwrap();
+            assert_eq!(received, table);
+            assert_eq!(compositor_fd.read(&mut [0]).unwrap(), 0);
+        }
+    }
 
     #[test]
     fn gamma_table_encodes_brightness_night_and_inversion() {
