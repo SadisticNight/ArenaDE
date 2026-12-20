@@ -1,13 +1,14 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use core_arena::{Bump, CycleArena, FixedSlotArena, InlineStr};
 use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NmConnectivityState {
     Unknown,
     Disconnected,
@@ -41,7 +42,7 @@ impl NmConnectivityState {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NmPortalState {
     Unknown,
     None,
@@ -72,7 +73,7 @@ impl NmPortalState {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum WifiSecurity {
     Open,
     Wep,
@@ -121,7 +122,7 @@ impl WifiSecurity {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ActiveConnSlot {
     pub id: InlineStr<64>,
     pub uuid: InlineStr<40>,
@@ -138,7 +139,7 @@ pub struct ActiveConnSlot {
     pub speed_mbps: u32,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WifiApSlot {
     pub ssid: InlineStr<64>,
     pub bssid: InlineStr<20>,
@@ -151,7 +152,7 @@ pub struct WifiApSlot {
     pub saved_path: InlineStr<96>,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum EapMethod {
     Peap,
     Ttls,
@@ -188,7 +189,7 @@ pub struct EnterpriseConfig<'a> {
     pub private_key_pass: &'a str,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ModemSlot {
     pub path: InlineStr<96>,
     pub sim_path: InlineStr<96>,
@@ -199,7 +200,7 @@ pub struct ModemSlot {
     pub signal: u8,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BluetoothSlot {
     pub name: InlineStr<48>,
     pub address: InlineStr<24>,
@@ -209,7 +210,7 @@ pub struct BluetoothSlot {
     pub has_pan: bool,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SavedConnSlot {
     pub id: InlineStr<64>,
     pub uuid: InlineStr<40>,
@@ -236,7 +237,7 @@ pub struct SavedConnSlot {
     pub active_path: InlineStr<96>,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DeviceSlot {
     pub iface: InlineStr<32>,
     pub kind: InlineStr<20>,
@@ -289,6 +290,88 @@ impl NetState {
             modems: FixedSlotArena::new(),
             bt_devices: FixedSlotArena::new(),
         }
+    }
+
+    pub(crate) fn content_key(&self) -> u64 {
+        let mut key = std::collections::hash_map::DefaultHasher::new();
+        self.connectivity.hash(&mut key);
+        self.portal.hash(&mut key);
+        self.networking_enabled.hash(&mut key);
+        self.wireless_enabled.hash(&mut key);
+        self.wwan_enabled.hash(&mut key);
+        self.primary_type.hash(&mut key);
+        self.primary_wifi_strength.hash(&mut key);
+        self.primary_ssid.hash(&mut key);
+        self.has_vpn.hash(&mut key);
+        self.wifi_dev_path.hash(&mut key);
+        self.conns.len().hash(&mut key);
+        for (_, value) in self.conns.iter() {
+            value.hash(&mut key);
+        }
+        self.wifi_aps.len().hash(&mut key);
+        for (_, value) in self.wifi_aps.iter() {
+            value.hash(&mut key);
+        }
+        self.saved.len().hash(&mut key);
+        for (_, value) in self.saved.iter() {
+            value.hash(&mut key);
+        }
+        self.devices.len().hash(&mut key);
+        for (_, value) in self.devices.iter() {
+            value.hash(&mut key);
+        }
+        self.modems.len().hash(&mut key);
+        for (_, value) in self.modems.iter() {
+            value.hash(&mut key);
+        }
+        self.bt_devices.len().hash(&mut key);
+        for (_, value) in self.bt_devices.iter() {
+            value.hash(&mut key);
+        }
+        key.finish()
+    }
+
+    pub(crate) fn same_content(&self, other: &Self) -> bool {
+        self.connectivity == other.connectivity
+            && self.portal == other.portal
+            && self.networking_enabled == other.networking_enabled
+            && self.wireless_enabled == other.wireless_enabled
+            && self.wwan_enabled == other.wwan_enabled
+            && self.primary_type == other.primary_type
+            && self.primary_wifi_strength == other.primary_wifi_strength
+            && self.primary_ssid == other.primary_ssid
+            && self.has_vpn == other.has_vpn
+            && self.wifi_dev_path == other.wifi_dev_path
+            && self
+                .conns
+                .iter()
+                .map(|(_, value)| value)
+                .eq(other.conns.iter().map(|(_, value)| value))
+            && self
+                .wifi_aps
+                .iter()
+                .map(|(_, value)| value)
+                .eq(other.wifi_aps.iter().map(|(_, value)| value))
+            && self
+                .saved
+                .iter()
+                .map(|(_, value)| value)
+                .eq(other.saved.iter().map(|(_, value)| value))
+            && self
+                .devices
+                .iter()
+                .map(|(_, value)| value)
+                .eq(other.devices.iter().map(|(_, value)| value))
+            && self
+                .modems
+                .iter()
+                .map(|(_, value)| value)
+                .eq(other.modems.iter().map(|(_, value)| value))
+            && self
+                .bt_devices
+                .iter()
+                .map(|(_, value)| value)
+                .eq(other.bt_devices.iter().map(|(_, value)| value))
     }
 
     fn has_limited_internet(&self) -> bool {

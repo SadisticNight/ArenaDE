@@ -183,6 +183,10 @@ impl SecretPromptApp {
 }
 
 impl LayerAppHandler for SecretPromptApp {
+    fn on_tick(&mut self) -> bool {
+        false
+    }
+
     fn frame(
         &mut self,
         canvas: &mut SurfaceCanvas,

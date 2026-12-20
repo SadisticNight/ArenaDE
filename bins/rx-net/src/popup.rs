@@ -1,21 +1,13 @@
 #![forbid(unsafe_code)]
 
+use crate::nm::{EapMethod, NetState, WifiApSlot, WifiSecurity};
+use crate::worker::{NetWorker, Operation};
 use core_arena::{ArenaVec, Bump, CycleArena, InlineStr};
 use core_ui::{
     ButtonVariant, ButtonWidget, CheckboxWidget, InputState, LayerAppHandler, ListItem, ListWidget,
     RectWidget, SurfaceCanvas, TabBarWidget, TextEngine, TextInputWidget, Theme,
     ToggleSwitchWidget, UiRect,
 };
-use zbus::blocking::Connection;
-
-use crate::nm::{
-    activate_connection, add_and_activate_wifi, add_and_activate_wifi_enterprise,
-    bluetooth_connect_pan, create_and_activate_gsm, create_hotspot, deactivate_connection,
-    delete_connection, poll_network_manager, request_wifi_scan, set_networking_enabled,
-    set_wireless_enabled, set_wwan_enabled, unlock_sim_pin, unlock_sim_puk, EapMethod,
-    EnterpriseConfig, NetState, WifiApSlot, WifiSecurity,
-};
-use crate::vpn_import::import_vpn_file;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum FocusField {
@@ -41,8 +33,15 @@ pub struct NetPopupApp {
     pub state: NetState,
     pub active_tab: usize,
     live_system: bool,
-    arena: CycleArena,
+    worker: Option<NetWorker>,
     status_msg: InlineStr<96>,
+    explicit_refresh: bool,
+    submitted_operation: Option<Operation>,
+    submitted_value: InlineStr<128>,
+    submitted_aux: InlineStr<128>,
+    open_editor: bool,
+    close_requested: bool,
+    wake: Option<core_ui::WakeHandle>,
 
     // Tab 0: Wi-Fi + 802.1X
     wifi_sel: usize,
@@ -87,19 +86,20 @@ pub struct NetPopupApp {
 
 impl NetPopupApp {
     pub fn new(live_system: bool, initial_tab: usize) -> Self {
-        let mut state = NetState::new();
-        if live_system {
-            if let Ok(conn) = Connection::system() {
-                let mut tmp = CycleArena::new();
-                let _ = poll_network_manager(&conn, &mut state, &mut tmp);
-            }
-        }
+        let state = NetState::new();
         Self {
             state,
             active_tab: initial_tab.min(4),
             live_system,
-            arena: CycleArena::new(),
+            worker: live_system.then(|| NetWorker::new(true)),
             status_msg: InlineStr::new(),
+            explicit_refresh: false,
+            submitted_operation: None,
+            submitted_value: InlineStr::new(),
+            submitted_aux: InlineStr::new(),
+            open_editor: false,
+            close_requested: false,
+            wake: None,
             wifi_sel: 0,
             wifi_scroll: 0,
             hidden_mode: false,
@@ -144,14 +144,132 @@ impl NetPopupApp {
     }
 
     pub fn refresh(&mut self) {
-        if self.live_system {
-            if let Ok(conn) = Connection::system() {
-                let mut latest = NetState::new();
-                if poll_network_manager(&conn, &mut latest, &mut self.arena).is_ok() {
-                    self.state = latest;
+        self.submit(Operation::Refresh, &[]);
+    }
+
+    fn submit(&mut self, operation: Operation, args: &[&str]) {
+        if let Some(worker) = self.worker.as_mut() {
+            if worker.submit(operation, args) {
+                self.explicit_refresh = matches!(operation, Operation::Refresh);
+                self.submitted_operation = Some(operation);
+                self.submitted_value = match operation {
+                    Operation::Wifi(..) | Operation::Enterprise(..) => self.wifi_pass,
+                    Operation::Import => self.vpn_import_path,
+                    Operation::Unlock(..) => InlineStr::from_str_truncate(self.sim_pin.as_str()),
+                    _ => InlineStr::new(),
+                };
+                if matches!(operation, Operation::Wifi(_, true)) {
+                    self.submitted_aux = InlineStr::from_str_truncate(self.hidden_ssid.as_str());
+                }
+                if matches!(operation, Operation::Unlock(..)) {
+                    self.submitted_aux = InlineStr::from_str_truncate(self.sim_puk.as_str());
+                }
+                self.set_status("Operación en curso…");
+            } else {
+                self.set_status("Espere a que termine la operación pendiente");
+            }
+        }
+    }
+
+    fn finish_operation(&mut self, succeeded: bool) {
+        if let Some(operation) = self.submitted_operation.take() {
+            if succeeded {
+                match operation {
+                    Operation::Wifi(..) | Operation::Enterprise(..) => {
+                        if matches!(operation, Operation::Wifi(_, true))
+                            && self.hidden_ssid.as_str() == self.submitted_aux.as_str()
+                        {
+                            self.hidden_mode = false;
+                        }
+                        if self.wifi_pass == self.submitted_value {
+                            self.wifi_pass.clear();
+                        }
+                    }
+                    Operation::Import => {
+                        if self.vpn_import_path == self.submitted_value {
+                            self.vpn_import_path.clear();
+                        }
+                    }
+                    Operation::Unlock(..) => {
+                        if self.sim_pin.as_str() == self.submitted_value.as_str() {
+                            self.sim_pin.clear();
+                        }
+                        if self.sim_puk.as_str() == self.submitted_aux.as_str() {
+                            self.sim_puk.clear();
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
+        self.submitted_value.clear();
+        self.submitted_aux.clear();
+    }
+
+    fn apply_reply(&mut self, reply: crate::worker::Reply) -> bool {
+        self.finish_operation(reply.succeeded);
+        let changed = reply
+            .state
+            .as_ref()
+            .is_some_and(|state| !self.state.same_content(state));
+        if let Some(state) = reply.state {
+            // APs are sorted by signal strength: retain the chosen network across reordering.
+            if let Some(ap) = self.selected_wifi_ap() {
+                if let Some(index) = state
+                    .wifi_aps
+                    .iter()
+                    .position(|(_, next)| next.ssid == ap.ssid && next.dev_path == ap.dev_path)
+                {
+                    self.wifi_sel = index;
+                } else {
+                    self.wifi_sel = 0;
+                    self.wifi_pass.clear();
+                    self.focus = FocusField::None;
+                }
+            }
+            if let Some((_, selected)) = self
+                .state
+                .saved
+                .iter()
+                .filter(|(_, profile)| profile.kind.as_str() != "802-11-wireless")
+                .nth(self.conn_sel)
+            {
+                self.conn_sel = state
+                    .saved
+                    .iter()
+                    .filter(|(_, profile)| profile.kind.as_str() != "802-11-wireless")
+                    .position(|(_, next)| next.path == selected.path)
+                    .unwrap_or(0);
+            }
+            if let Some((_, selected)) = self.state.modems.iter().nth(self.modem_sel) {
+                if let Some(index) = state
+                    .modems
+                    .iter()
+                    .position(|(_, next)| next.path == selected.path)
+                {
+                    self.modem_sel = index;
+                } else {
+                    self.modem_sel = 0;
+                    self.sim_pin.clear();
+                    self.sim_puk.clear();
+                }
+            }
+            if let Some((_, selected)) = self.state.bt_devices.iter().nth(self.bt_sel) {
+                self.bt_sel = state
+                    .bt_devices
+                    .iter()
+                    .position(|(_, next)| next.dev_path == selected.dev_path)
+                    .unwrap_or(0);
+            }
+            self.state = *state;
+        }
+        let status_changed = (!reply.refresh || self.explicit_refresh || !reply.succeeded)
+            && self.status_msg != reply.status;
+        if !reply.refresh || self.explicit_refresh || !reply.succeeded {
+            self.status_msg = reply.status;
+        }
+        self.explicit_refresh = false;
+        changed || status_changed
     }
 
     fn set_status(&mut self, msg: &str) {
@@ -171,11 +289,6 @@ impl NetPopupApp {
             self.set_status("Modo offline");
             return;
         }
-        let Ok(conn) = Connection::system() else {
-            self.set_status("D-Bus no disponible");
-            return;
-        };
-
         if self.hidden_mode {
             let ssid = self.hidden_ssid;
             let pass = self.wifi_pass;
@@ -189,23 +302,10 @@ impl NetPopupApp {
             } else {
                 WifiSecurity::Wpa2Psk
             };
-            match add_and_activate_wifi(
-                &conn,
-                ssid.as_str(),
-                pass.as_str(),
-                "",
-                sec,
-                true,
-                dev.as_str(),
-            ) {
-                Ok(()) => {
-                    self.set_status("Conectando a red oculta...");
-                    self.wifi_pass.clear();
-                    self.hidden_mode = false;
-                    self.refresh();
-                }
-                Err(_) => self.set_status("Error al conectar a red oculta"),
-            }
+            self.submit(
+                Operation::Wifi(sec, true),
+                &[ssid.as_str(), pass.as_str(), dev.as_str()],
+            );
             return;
         }
 
@@ -213,46 +313,36 @@ impl NetPopupApp {
             return;
         };
         if !ap.saved_path.is_empty() {
-            match activate_connection(
-                &conn,
-                ap.saved_path.as_str(),
-                ap.dev_path.as_str(),
-                ap.ap_path.as_str(),
-            ) {
-                Ok(()) => {
-                    self.set_status("Conectando...");
-                    self.refresh();
-                }
-                Err(_) => self.set_status("Error al activar perfil"),
-            }
+            self.submit(
+                Operation::Activate,
+                &[
+                    ap.saved_path.as_str(),
+                    ap.dev_path.as_str(),
+                    ap.ap_path.as_str(),
+                ],
+            );
             return;
         }
 
         if ap.security == WifiSecurity::Enterprise8021x {
-            let ent = EnterpriseConfig {
-                method: self.eap_method,
-                identity: self.eap_identity.as_str(),
-                anon_identity: self.eap_anon.as_str(),
-                password: self.wifi_pass.as_str(),
-                ca_cert_path: self.eap_ca_cert.as_str(),
-                client_cert_path: self.eap_client_cert.as_str(),
-                private_key_path: self.eap_priv_key.as_str(),
-                private_key_pass: self.wifi_pass.as_str(),
-            };
-            match add_and_activate_wifi_enterprise(
-                &conn,
-                ap.ssid.as_str(),
-                false,
-                ap.dev_path.as_str(),
-                ent,
-            ) {
-                Ok(()) => {
-                    self.set_status("Conectando a 802.1X...");
-                    self.wifi_pass.clear();
-                    self.refresh();
-                }
-                Err(_) => self.set_status("Error 802.1X al conectar"),
-            }
+            let args = [ap.ssid, self.eap_identity, self.eap_anon];
+            let pass = self.wifi_pass;
+            let ca = self.eap_ca_cert;
+            let cert = self.eap_client_cert;
+            let key = self.eap_priv_key;
+            self.submit(
+                Operation::Enterprise(self.eap_method),
+                &[
+                    args[0].as_str(),
+                    ap.dev_path.as_str(),
+                    args[1].as_str(),
+                    args[2].as_str(),
+                    pass.as_str(),
+                    ca.as_str(),
+                    cert.as_str(),
+                    key.as_str(),
+                ],
+            );
             return;
         }
 
@@ -263,22 +353,10 @@ impl NetPopupApp {
         }
 
         let pass = self.wifi_pass;
-        match add_and_activate_wifi(
-            &conn,
-            ap.ssid.as_str(),
-            pass.as_str(),
-            "",
-            ap.security,
-            false,
-            ap.dev_path.as_str(),
-        ) {
-            Ok(()) => {
-                self.set_status("Conectando a Wi-Fi...");
-                self.wifi_pass.clear();
-                self.refresh();
-            }
-            Err(_) => self.set_status("Error al conectar a Wi-Fi"),
-        }
+        self.submit(
+            Operation::Wifi(ap.security, false),
+            &[ap.ssid.as_str(), pass.as_str(), ap.dev_path.as_str()],
+        );
     }
 
     fn draw_wifi_tab(
@@ -300,10 +378,7 @@ impl NetPopupApp {
             .toggled
             && self.live_system
         {
-            if let Ok(c) = Connection::system() {
-                let _ = set_networking_enabled(&c, net_en);
-                self.refresh();
-            }
+            self.submit(Operation::Networking(net_en), &[]);
         }
 
         let t2 = UiRect::new(bar_r.x + 102.0, bar_r.y + 2.0, 106.0, 26.0);
@@ -317,10 +392,7 @@ impl NetPopupApp {
         .toggled
             && self.live_system
         {
-            if let Ok(c) = Connection::system() {
-                let _ = set_wireless_enabled(&c, wifi_en);
-                self.refresh();
-            }
+            self.submit(Operation::Wireless(wifi_en), &[]);
         }
 
         let scan_r = UiRect::new(bar_r.x + bar_r.w - 172.0, bar_r.y, 82.0, 28.0);
@@ -335,11 +407,8 @@ impl NetPopupApp {
         .clicked
             && self.live_system
         {
-            if let Ok(c) = Connection::system() {
-                let _ = request_wifi_scan(&c, self.state.wifi_dev_path.as_str());
-                self.set_status("Escaneando redes Wi-Fi...");
-                self.refresh();
-            }
+            let dev = self.state.wifi_dev_path;
+            self.submit(Operation::Scan, &[dev.as_str()]);
         }
 
         let hid_r = UiRect::new(bar_r.x + bar_r.w - 84.0, bar_r.y, 84.0, 28.0);
@@ -682,11 +751,7 @@ impl NetPopupApp {
                     .find(|(_, c)| c.id == ap.ssid)
                     .map(|(_, ac)| ac.path);
                 if let Some(path) = ac_path {
-                    if let Ok(conn) = Connection::system() {
-                        let _ = deactivate_connection(&conn, path.as_str());
-                        self.set_status("Desconectado");
-                        self.refresh();
-                    }
+                    self.submit(Operation::Deactivate, &[path.as_str()]);
                 }
             }
         }
@@ -703,11 +768,7 @@ impl NetPopupApp {
             && self.live_system
         {
             if let Some(ap) = selected_ap {
-                if let Ok(conn) = Connection::system() {
-                    let _ = delete_connection(&conn, ap.saved_path.as_str());
-                    self.set_status("Red olvidada");
-                    self.refresh();
-                }
+                self.submit(Operation::Delete, &[ap.saved_path.as_str()]);
             }
         }
     }
@@ -787,11 +848,7 @@ impl NetPopupApp {
             && self.live_system
         {
             if let Some(s) = selected_conn {
-                if let Ok(conn) = Connection::system() {
-                    let _ = activate_connection(&conn, s.path.as_str(), "/", "/");
-                    self.set_status("Activando conexión...");
-                    self.refresh();
-                }
+                self.submit(Operation::Activate, &[s.path.as_str(), "/", "/"]);
             }
         }
 
@@ -807,11 +864,7 @@ impl NetPopupApp {
             && self.live_system
         {
             if let Some(s) = selected_conn {
-                if let Ok(conn) = Connection::system() {
-                    let _ = deactivate_connection(&conn, s.active_path.as_str());
-                    self.set_status("Conexión desactivada");
-                    self.refresh();
-                }
+                self.submit(Operation::Deactivate, &[s.active_path.as_str()]);
             }
         }
 
@@ -827,11 +880,7 @@ impl NetPopupApp {
             && self.live_system
         {
             if let Some(s) = selected_conn {
-                if let Ok(conn) = Connection::system() {
-                    let _ = delete_connection(&conn, s.path.as_str());
-                    self.set_status("Perfil eliminado");
-                    self.refresh();
-                }
+                self.submit(Operation::Delete, &[s.path.as_str()]);
             }
         }
 
@@ -867,16 +916,8 @@ impl NetPopupApp {
         .clicked
             && self.live_system
         {
-            if let Ok(conn) = Connection::system() {
-                match import_vpn_file(&conn, self.vpn_import_path.as_str()) {
-                    Ok(msg) => {
-                        self.set_status(&msg);
-                        self.vpn_import_path.clear();
-                        self.refresh();
-                    }
-                    Err(e) => self.set_status(&e),
-                }
-            }
+            let path = self.vpn_import_path;
+            self.submit(Operation::Import, &[path.as_str()]);
         }
     }
 
@@ -901,10 +942,7 @@ impl NetPopupApp {
         .toggled
             && self.live_system
         {
-            if let Ok(c) = Connection::system() {
-                let _ = set_wwan_enabled(&c, wwan_en);
-                self.refresh();
-            }
+            self.submit(Operation::Wwan(wwan_en), &[]);
         }
 
         let (_, rest) = rest.split_top(4.0);
@@ -1007,27 +1045,12 @@ impl NetPopupApp {
                 .clicked
                     && self.live_system
                 {
-                    if let Ok(conn) = Connection::system() {
-                        let res = if is_puk {
-                            unlock_sim_puk(
-                                &conn,
-                                m.sim_path.as_str(),
-                                self.sim_puk.as_str(),
-                                self.sim_pin.as_str(),
-                            )
-                        } else {
-                            unlock_sim_pin(&conn, m.sim_path.as_str(), self.sim_pin.as_str())
-                        };
-                        match res {
-                            Ok(()) => {
-                                self.set_status("SIM desbloqueada");
-                                self.sim_pin.clear();
-                                self.sim_puk.clear();
-                                self.refresh();
-                            }
-                            Err(_) => self.set_status("PIN/PUK incorrecto"),
-                        }
-                    }
+                    let pin = self.sim_pin;
+                    let puk = self.sim_puk;
+                    self.submit(
+                        Operation::Unlock(is_puk),
+                        &[m.sim_path.as_str(), pin.as_str(), puk.as_str()],
+                    );
                 }
                 let (_, next_r) = next_r.split_top(6.0);
                 cur = next_r;
@@ -1081,22 +1104,14 @@ impl NetPopupApp {
         .clicked
             && self.live_system
         {
-            if let Ok(conn) = Connection::system() {
-                match create_and_activate_gsm(
-                    &conn,
-                    self.gsm_apn.as_str(),
-                    self.gsm_apn.as_str(),
-                    self.gsm_user.as_str(),
-                    self.gsm_pass.as_str(),
-                    self.sim_pin.as_str(),
-                ) {
-                    Ok(()) => {
-                        self.set_status("Conectando GSM...");
-                        self.refresh();
-                    }
-                    Err(_) => self.set_status("Error al activar GSM"),
-                }
-            }
+            let apn = self.gsm_apn;
+            let user = self.gsm_user;
+            let pass = self.gsm_pass;
+            let pin = self.sim_pin;
+            self.submit(
+                Operation::Gsm,
+                &[apn.as_str(), user.as_str(), pass.as_str(), pin.as_str()],
+            );
         }
 
         // Bluetooth PAN
@@ -1162,21 +1177,10 @@ impl NetPopupApp {
             && self.live_system
         {
             if let Some(b) = selected_bt {
-                if let Ok(conn) = Connection::system() {
-                    match bluetooth_connect_pan(
-                        &conn,
-                        b.dev_path.as_str(),
-                        b.address.as_str(),
-                        b.name.as_str(),
-                        b.paired,
-                    ) {
-                        Ok(()) => {
-                            self.set_status("Bluetooth PAN conectado");
-                            self.refresh();
-                        }
-                        Err(_) => self.set_status("Error al conectar Bluetooth PAN"),
-                    }
-                }
+                self.submit(
+                    Operation::Bluetooth(b.paired),
+                    &[b.dev_path.as_str(), b.address.as_str(), b.name.as_str()],
+                );
             }
         }
     }
@@ -1352,25 +1356,49 @@ impl NetPopupApp {
         .clicked
             && self.live_system
         {
-            if let Ok(conn) = Connection::system() {
-                match create_hotspot(
-                    &conn,
-                    self.hotspot_ssid.as_str(),
-                    self.hotspot_pass.as_str(),
-                    self.state.wifi_dev_path.as_str(),
-                ) {
-                    Ok(()) => {
-                        self.set_status("Hotspot iniciado");
-                        self.refresh();
-                    }
-                    Err(_) => self.set_status("Error al iniciar Hotspot"),
-                }
-            }
+            let ssid = self.hotspot_ssid;
+            let pass = self.hotspot_pass;
+            let dev = self.state.wifi_dev_path;
+            self.submit(
+                Operation::Hotspot,
+                &[ssid.as_str(), pass.as_str(), dev.as_str()],
+            );
         }
     }
 }
 
 impl LayerAppHandler for NetPopupApp {
+    fn set_waker(&mut self, waker: core_ui::WakeHandle) {
+        self.wake = Some(waker.clone());
+        if let Some(worker) = self.worker.as_mut() {
+            worker.set_waker(waker);
+        }
+    }
+
+    fn on_tick(&mut self) -> bool {
+        false
+    }
+
+    fn poll_background(&mut self) -> bool {
+        if std::mem::take(&mut self.open_editor) {
+            match crate::connection_editor().spawn() {
+                Ok(_) => self.close_requested = true,
+                Err(err) => {
+                    eprintln!("rx-net: editor nativo: {err}");
+                    self.set_status("No se pudo abrir el editor nativo");
+                }
+            }
+            return true;
+        }
+        let Some(worker) = self.worker.as_mut() else {
+            return false;
+        };
+        let Some(reply) = worker.poll() else {
+            return false;
+        };
+        self.apply_reply(reply)
+    }
+
     fn frame(
         &mut self,
         canvas: &mut SurfaceCanvas,
@@ -1379,7 +1407,7 @@ impl LayerAppHandler for NetPopupApp {
         theme: &Theme,
         bump: &Bump,
     ) -> bool {
-        if input.key_escape {
+        if input.key_escape || self.close_requested {
             return false;
         }
 
@@ -1422,12 +1450,9 @@ impl LayerAppHandler for NetPopupApp {
         .show(canvas, text, input, theme)
         .clicked
         {
-            match crate::connection_editor().spawn() {
-                Ok(_) => return false,
-                Err(err) => {
-                    eprintln!("rx-net: editor nativo: {err}");
-                    self.set_status("No se pudo abrir el editor nativo");
-                }
+            self.open_editor = true;
+            if let Some(wake) = &self.wake {
+                wake.wake();
             }
         }
 
@@ -1467,7 +1492,6 @@ impl LayerAppHandler for NetPopupApp {
         .clicked
         {
             self.refresh();
-            self.set_status("Actualizado");
         }
         !(ButtonWidget {
             rect: UiRect::new(inner.x + btn_w + 8.0, btn_y, btn_w, btn_h),
@@ -1487,5 +1511,108 @@ fn signal_bars(strength: u8) -> &'static str {
         21..=45 => "▂▄",
         46..=75 => "▂▄▆",
         _ => "▂▄▆█",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identical_background_snapshots_do_not_redraw() {
+        let mut app = NetPopupApp::new(false, 0);
+        for _ in 0..100 {
+            assert!(!app.apply_reply(crate::worker::Reply {
+                state: Some(Box::new(NetState::new())),
+                status: InlineStr::from_str_truncate("Actualizado"),
+                succeeded: true,
+                refresh: true,
+            }));
+        }
+        let mut state = NetState::new();
+        state.primary_wifi_strength = 42;
+        assert!(app.apply_reply(crate::worker::Reply {
+            state: Some(Box::new(state)),
+            status: InlineStr::new(),
+            succeeded: true,
+            refresh: true,
+        }));
+    }
+
+    #[test]
+    fn selected_wifi_network_survives_signal_strength_reordering() {
+        let ap = |name: &str| WifiApSlot {
+            ssid: InlineStr::from_str_truncate(name),
+            bssid: InlineStr::new(),
+            ap_path: InlineStr::new(),
+            dev_path: InlineStr::from_str_truncate("/device/1"),
+            strength: 50,
+            freq_mhz: 2437,
+            security: WifiSecurity::Wpa2Psk,
+            active: false,
+            saved_path: InlineStr::new(),
+        };
+        let mut app = NetPopupApp::new(false, 0);
+        let _ = app.state.wifi_aps.insert(ap("chosen"));
+        let _ = app.state.wifi_aps.insert(ap("other"));
+        app.wifi_pass = InlineStr::from_str_truncate("password");
+        let mut state = NetState::new();
+        let _ = state.wifi_aps.insert(ap("other"));
+        let _ = state.wifi_aps.insert(ap("chosen"));
+        assert!(app.apply_reply(crate::worker::Reply {
+            state: Some(Box::new(state)),
+            status: InlineStr::new(),
+            succeeded: true,
+            refresh: true
+        }));
+        assert_eq!(app.selected_wifi_ap().unwrap().ssid.as_str(), "chosen");
+        assert_eq!(app.wifi_pass.as_str(), "password");
+        app.apply_reply(crate::worker::Reply {
+            state: Some(Box::new(NetState::new())),
+            status: InlineStr::new(),
+            succeeded: true,
+            refresh: true,
+        });
+        assert!(app.wifi_pass.is_empty());
+    }
+
+    #[test]
+    fn completion_does_not_erase_text_edited_while_operation_was_pending() {
+        let mut app = NetPopupApp::new(false, 0);
+        app.submitted_operation = Some(Operation::Wifi(WifiSecurity::Wpa2Psk, false));
+        app.submitted_value = InlineStr::from_str_truncate("submitted password");
+        app.wifi_pass = InlineStr::from_str_truncate("new password");
+        app.finish_operation(true);
+        assert_eq!(app.wifi_pass.as_str(), "new password");
+        assert!(app.submitted_value.is_empty());
+        app.submitted_operation = Some(Operation::Wifi(WifiSecurity::Wpa2Psk, false));
+        app.submitted_value = app.wifi_pass;
+        app.finish_operation(false);
+        assert_eq!(app.wifi_pass.as_str(), "new password");
+        app.submitted_operation = Some(Operation::Wifi(WifiSecurity::Wpa2Psk, false));
+        app.submitted_value = app.wifi_pass;
+        app.finish_operation(true);
+        assert!(app.wifi_pass.is_empty());
+    }
+
+    #[test]
+    fn explicit_refresh_finishes_status_while_recovery_refresh_preserves_it() {
+        let mut app = NetPopupApp::new(false, 0);
+        app.explicit_refresh = true;
+        app.status_msg = InlineStr::from_str_truncate("Operación en curso…");
+        assert!(app.apply_reply(crate::worker::Reply {
+            state: None,
+            status: InlineStr::from_str_truncate("Actualizado"),
+            succeeded: true,
+            refresh: true,
+        }));
+        app.status_msg = InlineStr::from_str_truncate("Mensaje anterior");
+        assert!(!app.apply_reply(crate::worker::Reply {
+            state: None,
+            status: InlineStr::from_str_truncate("Actualizado"),
+            succeeded: true,
+            refresh: true,
+        }));
+        assert_eq!(app.status_msg.as_str(), "Mensaje anterior");
     }
 }

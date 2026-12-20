@@ -2663,7 +2663,9 @@ impl FmApp {
             let tile_w = ((active_rect.w - pad * 2.0 - gap * (cols.saturating_sub(1)) as f32)
                 / cols as f32)
                 .max(68.0);
-            let max_rows = ((active_rect.h - pad * 2.0) / (tile_h + gap))
+            // A complete last row needs no trailing gap. Draw the partial row too,
+            // but keep scrolling/reveal based on fully visible rows.
+            let max_rows = ((active_rect.h - pad * 2.0 + gap) / (tile_h + gap))
                 .floor()
                 .max(1.0) as usize;
             let total_rows = count.div_ceil(cols);
@@ -2741,7 +2743,9 @@ impl FmApp {
             } else {
                 let start_row = self.tab().scroll_offset;
                 let start_idx = start_row * cols;
-                let visible_count = (max_rows * cols).min(count.saturating_sub(start_idx));
+                let painted_rows =
+                    ((active_rect.h - pad) / (tile_h + gap)).ceil().max(1.0) as usize;
+                let visible_count = (painted_rows * cols).min(count.saturating_sub(start_idx));
                 let grid_sb_track = UiRect::new(
                     active_rect.right() - 12.0,
                     active_rect.y + 2.0,
@@ -2767,18 +2771,24 @@ impl FmApp {
                         tile_w,
                         tile_h,
                     );
-                    item_rects[abs_i] = Some(tr);
-                    let _ = self.motion_regions.insert(tr);
+                    let hit_rect = UiRect::new(
+                        tr.x,
+                        tr.y,
+                        tr.w,
+                        tr.h.min((active_rect.bottom() - tr.y).max(0.0)),
+                    );
+                    item_rects[abs_i] = Some(hit_rect);
+                    let _ = self.motion_regions.insert(hit_rect);
                     let is_sel = !self.selection_explicit && abs_i == self.tab().selected_idx;
                     let hovered = !ui_blocked
                         && !grid_on_sb
-                        && tr.contains(input.pointer_pos.0, input.pointer_pos.1);
+                        && hit_rect.contains(input.pointer_pos.0, input.pointer_pos.1);
                     let drop_here = entry.is_dir
                         && Self::eval_drop_zone(
                             &mut self.drop_zones,
                             self.drag.as_ref(),
                             in_trash,
-                            tr,
+                            hit_rect,
                             DropTarget::dir(entry_p, entry.name.as_str()),
                             entry_dnd,
                             drag_copy,

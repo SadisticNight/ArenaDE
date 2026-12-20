@@ -386,6 +386,8 @@ impl SessionSettings {
             ("BROWSER", self.browser.as_str().to_string()),
             ("TERM", self.terminal.as_str().to_string()),
             ("TERMINAL", self.terminal.as_str().to_string()),
+            ("MOZ_ENABLE_WAYLAND", "1".to_string()),
+            ("MOZ_GTK_TITLEBAR_DECORATION", "system".to_string()),
             ("GTK_CSD", if self.gtk_csd { "1" } else { "0" }.to_string()),
             (
                 "GTK_OVERLAY_SCROLLING",
@@ -421,9 +423,9 @@ impl SessionSettings {
         std::env::set_var("TERMINAL", self.terminal.as_str());
         std::env::set_var("GTK_CSD", csd);
         std::env::set_var("GTK_OVERLAY_SCROLLING", overlay);
-        if !self.gtk_csd {
-            std::env::set_var("MOZ_GTK_TITLEBAR_DECORATION", "system");
-        }
+        // Browser SSD is independent of the GTK CSD preference for other apps.
+        std::env::set_var("MOZ_ENABLE_WAYLAND", "1");
+        std::env::set_var("MOZ_GTK_TITLEBAR_DECORATION", "system");
         std::env::set_var("XKB_DEFAULT_LAYOUT", self.kb_layout.as_str());
         if !self.kb_variant.is_empty() {
             std::env::set_var("XKB_DEFAULT_VARIANT", self.kb_variant.as_str());
@@ -444,6 +446,8 @@ impl SessionSettings {
             "TERM",
             "GTK_CSD",
             "GTK_OVERLAY_SCROLLING",
+            "MOZ_ENABLE_WAYLAND",
+            "MOZ_GTK_TITLEBAR_DECORATION",
         ];
         let _ = Command::new("dbus-update-activation-environment")
             .args(vars)
@@ -1267,12 +1271,17 @@ pub fn run_main() {
     initial_settings.apply_environment();
     if std::env::var_os("ARENADE_SMOKE_LOG").is_none() {
         let rx_cfg = resolve_sibling_binary("rx-config");
-        let _ = Command::new(rx_cfg)
+        let result = Command::new(rx_cfg)
             .arg("--sync-theme")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::inherit())
             .status();
+        if !result.is_ok_and(|status| status.success()) {
+            eprintln!(
+                "ArenaDE: no se pudo sincronizar la apariencia y los marcos de los navegadores"
+            );
+        }
     }
     initial_settings.apply_compositor_input();
     sup.sync_autostart_from_disk();
@@ -1301,6 +1310,24 @@ pub fn run_main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browser_ssd_exports_do_not_depend_on_gtk_csd() {
+        for gtk_csd in [true, false] {
+            let settings = SessionSettings {
+                gtk_csd,
+                ..SessionSettings::default()
+            };
+            let exports = settings.render_shell_exports(None);
+            assert!(exports.contains("export MOZ_ENABLE_WAYLAND='1'"));
+            assert!(exports.contains("export MOZ_GTK_TITLEBAR_DECORATION='system'"));
+            assert!(exports.contains(if gtk_csd {
+                "export GTK_CSD='1'"
+            } else {
+                "export GTK_CSD='0'"
+            }));
+        }
+    }
+
     #[test]
     fn startup_sound_setting_defaults_on_and_can_be_disabled() {
         assert!(super::SessionSettings::parse_toml("[session]\n").startup_sound_enabled);

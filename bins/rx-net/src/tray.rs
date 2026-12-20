@@ -364,36 +364,11 @@ pub fn send_notification(bump: &Bump, summary: &str, body: &str, icon: &str) {
     );
 }
 
-type NetTrayKey = (
-    NmConnectivityState,
-    NmPortalState,
-    (&'static str, InlineStr<64>),
-    bool,
-    bool,
-    bool,
-    InlineStr<96>,
-    usize,
-    usize,
-    usize,
-    usize,
-    usize,
-);
+// Include row contents as well as the title: equal row counts do not imply an unchanged menu.
+type NetTrayKey = (u64, InlineStr<96>);
 
 fn compute_net_tray_key(state: &NetState, title_cache: InlineStr<96>) -> NetTrayKey {
-    (
-        state.connectivity,
-        state.portal,
-        (state.icon_name(), state.primary_ssid),
-        state.wireless_enabled,
-        state.networking_enabled,
-        state.has_vpn,
-        title_cache,
-        state.conns.len(),
-        state.wifi_aps.len(),
-        state.saved.len(),
-        state.bt_devices.len(),
-        state.modems.len(),
-    )
+    (state.content_key(), title_cache)
 }
 
 fn spawn_dbus_signal_watcher_on(conn: Connection, tx: mpsc::Sender<()>, dirty: Arc<AtomicBool>) {
@@ -401,7 +376,6 @@ fn spawn_dbus_signal_watcher_on(conn: Connection, tx: mpsc::Sender<()>, dirty: A
         let Ok(rule) = MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .sender("org.freedesktop.NetworkManager")
-            .and_then(|b| b.path("/org/freedesktop/NetworkManager"))
             .map(|b| b.build())
         else {
             return;
@@ -410,11 +384,8 @@ fn spawn_dbus_signal_watcher_on(conn: Connection, tx: mpsc::Sender<()>, dirty: A
             return;
         };
         for msg in iter {
-            if msg.is_ok() {
-                dirty.store(true, Ordering::Release);
-                if tx.send(()).is_err() {
-                    break;
-                }
+            if msg.is_ok() && !dirty.swap(true, Ordering::AcqRel) && tx.send(()).is_err() {
+                break;
             }
         }
     });
@@ -594,12 +565,13 @@ pub fn run_tray_daemon(once: bool) {
 
     let (sig_tx, sig_rx) = mpsc::channel::<()>();
     let sig_dirty = Arc::new(AtomicBool::new(false));
-    spawn_dbus_signal_watcher(sig_tx, sig_dirty);
+    spawn_dbus_signal_watcher(sig_tx, Arc::clone(&sig_dirty));
 
     loop {
         let _ = sig_rx.recv_timeout(POLL_INTERVAL);
         // Drain any burst of signals
         while sig_rx.try_recv().is_ok() {}
+        sig_dirty.store(false, Ordering::Release);
 
         let mut latest = NetState::new();
         if poll_network_manager(&conn, &mut latest, &mut arena).is_ok() {
@@ -672,5 +644,34 @@ pub fn run_tray_daemon(once: bool) {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nm::{WifiApSlot, WifiSecurity};
+
+    #[test]
+    fn tray_key_changes_when_rows_change_without_changing_their_count() {
+        let mut state = NetState::new();
+        let slot = state
+            .wifi_aps
+            .insert(WifiApSlot {
+                ssid: InlineStr::from_str_truncate("old network"),
+                bssid: InlineStr::new(),
+                ap_path: InlineStr::new(),
+                dev_path: InlineStr::new(),
+                strength: 60,
+                freq_mhz: 2437,
+                security: WifiSecurity::Open,
+                active: false,
+                saved_path: InlineStr::new(),
+            })
+            .unwrap();
+        let original = compute_net_tray_key(&state, InlineStr::new());
+        assert_eq!(original, compute_net_tray_key(&state, InlineStr::new()));
+        state.wifi_aps.get_mut(slot).unwrap().ssid = InlineStr::from_str_truncate("new network");
+        assert_ne!(original, compute_net_tray_key(&state, InlineStr::new()));
     }
 }

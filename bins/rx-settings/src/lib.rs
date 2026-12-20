@@ -571,6 +571,7 @@ struct SettingsApp {
     lock_color_index: usize,
     lock_color_input: InlineStr<16>,
     lock_opacity_drag: bool,
+    sidebar_scroll: ListScrollState,
     appearance_scroll: ListScrollState,
     dropdown_scroll: ListScrollState,
     dropdown_scroll_owner: ActiveDropdown,
@@ -1004,6 +1005,7 @@ impl SettingsApp {
             lock_color_index: 0,
             lock_color_input: InlineStr::new(),
             lock_opacity_drag: false,
+            sidebar_scroll: ListScrollState::default(),
             appearance_scroll: ListScrollState::default(),
             dropdown_scroll: ListScrollState::default(),
             dropdown_scroll_owner: ActiveDropdown::None,
@@ -1531,9 +1533,21 @@ impl SettingsApp {
         let (_, r3) = rest.split_top(6.0);
         rest = r3;
 
-        for &cat in &SettingsCategory::ALL {
-            let (row_r, next_rest) = rest.split_top(36.0);
-            rest = next_rest;
+        let viewport = rest;
+        let content_height = SettingsCategory::ALL.len() as f32 * 36.0;
+        let track = self
+            .sidebar_scroll
+            .viewport(viewport, content_height, 36.0, input);
+        for (index, &cat) in SettingsCategory::ALL.iter().enumerate() {
+            let row_r = UiRect::new(
+                viewport.x,
+                viewport.y + index as f32 * 36.0 - self.sidebar_scroll.offset(),
+                viewport.w - if track.is_some() { 20.0 } else { 0.0 },
+                36.0,
+            );
+            if row_r.y < viewport.y || row_r.y + row_r.h > viewport.y + viewport.h + 0.5 {
+                continue;
+            }
             let is_sel = cat == active;
             let hovered = row_r.contains(input.pointer_pos.0, input.pointer_pos.1);
             if is_sel || hovered {
@@ -1571,6 +1585,16 @@ impl SettingsApp {
                 self.open_dropdown = ActiveDropdown::None;
                 self.focus_field = 0;
             }
+        }
+        if let Some(track) = track {
+            self.sidebar_scroll.draw_scrollbar(
+                canvas,
+                input,
+                theme,
+                track,
+                viewport.h,
+                content_height,
+            );
         }
     }
 
@@ -1780,9 +1804,22 @@ impl SettingsApp {
             "preferences-system",
         ];
         let order = APPEARANCE_ORDER;
-        let height = ((rest.h - 8.0) / order.len() as f32).min(40.0);
+        let viewport = UiRect::new(rest.x, rest.y + 6.0, rest.w, (rest.h - 8.0).max(1.0));
+        let height = ((rest.h - 8.0) / order.len() as f32).clamp(36.0, 40.0);
+        let content_height = order.len() as f32 * height;
+        let track = self
+            .sidebar_scroll
+            .viewport(viewport, content_height, height, input);
         for (row, idx) in order.into_iter().enumerate() {
-            let rect = UiRect::new(rest.x, rest.y + 6.0 + row as f32 * height, rest.w, height);
+            let rect = UiRect::new(
+                viewport.x,
+                viewport.y + row as f32 * height - self.sidebar_scroll.offset(),
+                viewport.w - if track.is_some() { 20.0 } else { 0.0 },
+                height,
+            );
+            if rect.y < viewport.y || rect.y + rect.h > viewport.y + viewport.h + 0.5 {
+                continue;
+            }
             let selected = self.appearance_tab == idx;
             let hovered = rect.contains(input.pointer_pos.0, input.pointer_pos.1);
             let fg = theme.text_primary;
@@ -1807,7 +1844,7 @@ impl SettingsApp {
                 RectWidget::bordered(icon, theme.bg_hover, theme.border).draw(canvas, theme);
                 canvas.draw_text_aligned(
                     text,
-                    ["P", "G", "I", "Aa", "F", "C", "T", "A", "B", "M"][idx],
+                    ["P", "G", "I", "Aa", "F", "C", "T", "A", "B", "M", "M"][idx],
                     icon,
                     theme.text_primary,
                     16.0,
@@ -1830,6 +1867,16 @@ impl SettingsApp {
                 self.open_dropdown = ActiveDropdown::None;
                 self.focus_field = 0;
             }
+        }
+        if let Some(track) = track {
+            self.sidebar_scroll.draw_scrollbar(
+                canvas,
+                input,
+                theme,
+                track,
+                viewport.h,
+                content_height,
+            );
         }
     }
 
@@ -6865,7 +6912,7 @@ impl XdgAppHandler for SettingsApp {
         false
     }
     fn wants_background_blur(&self) -> bool {
-        false
+        true
     }
 
     fn set_background_blur_available(&mut self, available: bool) {
@@ -6881,6 +6928,7 @@ impl XdgAppHandler for SettingsApp {
             return Some(std::time::Duration::ZERO);
         }
         [
+            &self.sidebar_scroll,
             &self.appearance_scroll,
             &self.xdg_autostart_scroll,
             &self.env_scroll,
@@ -6914,6 +6962,7 @@ impl XdgAppHandler for SettingsApp {
         }
         self.repaint_pending = false;
         for scroll in [
+            &mut self.sidebar_scroll,
             &mut self.appearance_scroll,
             &mut self.xdg_autostart_scroll,
             &mut self.env_scroll,
@@ -7015,6 +7064,7 @@ impl XdgAppHandler for SettingsApp {
         self.poll_menu_icon_picker();
         let scrollbar_release = input.pointer_just_released
             && [
+                &self.sidebar_scroll,
                 &self.appearance_scroll,
                 &self.xdg_autostart_scroll,
                 &self.env_scroll,
@@ -7072,19 +7122,25 @@ impl XdgAppHandler for SettingsApp {
                 live_theme.text_secondary = ColorRgba::rgb(191, 191, 198);
             }
         }
-        if self.background_blur {
-            live_theme.bg_window.a = 225;
-            live_theme.bg_panel.a = 225;
-        }
         let w = canvas.width() as f32;
         let h = canvas.height() as f32;
-        if self.cfg.window_material.kind == core_ui::MaterialKind::Glass {
-            live_theme.bg_window.a =
-                (u16::from(self.cfg.window_material.opacity.min(100)) * 255 / 100) as u8;
+        // Match rx-fm: prepared window material on the chrome, opaque content below.
+        // clear_window copies the cached material; it never decodes or blurs per frame.
+        let mut chrome_bg = live_theme.bg_window;
+        chrome_bg.a = if self.background_blur
+            && self.cfg.window_material.kind == core_ui::MaterialKind::Glass
+        {
+            (u16::from(self.cfg.window_material.opacity.min(100)) * 255 / 100) as u8
         } else {
-            live_theme.bg_window.a = 255;
-        }
-        canvas.clear_window(live_theme.bg_window);
+            255
+        };
+        canvas.clear_window(chrome_bg);
+        live_theme.bg_window.a = 255;
+        live_theme.bg_panel.a = 255;
+        canvas.fill_rect(
+            UiRect::new(0.0, 54.0, w, (h - 102.0).max(0.0)),
+            live_theme.bg_window,
+        );
         self.material_dirty = self.material_dirty
             || self.prepared_material.opacity != self.cfg.window_material.opacity
             || self.prepared_material.kind != self.cfg.window_material.kind
@@ -7170,16 +7226,19 @@ impl XdgAppHandler for SettingsApp {
                     let title_text = if cat == SettingsCategory::Appearance
                         && self.appearance_tab < APPEARANCE_TABS.len()
                     {
-                        format!(
+                        let mut title = InlineStr::<128>::new();
+                        let _ = write!(
+                            title,
                             "Personalización  ›  {}",
                             APPEARANCE_TABS[self.appearance_tab]
-                        )
+                        );
+                        title
                     } else {
-                        cat.label().to_string()
+                        InlineStr::<128>::from_str_truncate(cat.label())
                     };
                     canvas.draw_text(
                         text,
-                        &title_text,
+                        title_text.as_str(),
                         UiRect::new(body_r.x + 14.0, body_r.y, body_r.w - 28.0, 36.0),
                         live_theme.text_primary,
                         24.0,
@@ -7320,6 +7379,7 @@ impl XdgAppHandler for SettingsApp {
 
         if scrollbar_release {
             for scroll in [
+                &mut self.sidebar_scroll,
                 &mut self.appearance_scroll,
                 &mut self.xdg_autostart_scroll,
                 &mut self.env_scroll,
@@ -7332,6 +7392,13 @@ impl XdgAppHandler for SettingsApp {
             ] {
                 scroll.finish_pointer_release();
             }
+        }
+        if previous_page.0 != self.view
+            && (previous_page.0 == ViewMode::Category(SettingsCategory::Appearance)
+                || self.view == ViewMode::Category(SettingsCategory::Appearance))
+        {
+            self.sidebar_scroll.reset();
+            self.repaint_pending = true;
         }
         self.repaint_pending |= previous_page
             != (
@@ -7437,7 +7504,7 @@ pub fn run_main() {
         app_id: "rx-settings",
         width: WIN_W,
         height: WIN_H,
-        resizable: false,
+        resizable: true,
     };
     let mut app = SettingsApp::new(cfg, initial_view, true);
     if initial_view == ViewMode::Category(SettingsCategory::Appearance) {
@@ -7740,6 +7807,7 @@ mod tests {
         input.pointer_just_released = true;
         assert!(arena.scope(|bump| app.frame(&mut canvas, &mut text, &input, &theme, bump)));
         assert_eq!(app.appearance_tab, 0);
+        assert!(app.wants_background_blur());
         assert!(!app.background_blur);
         app.set_background_blur_available(true);
         assert!(app.background_blur);
@@ -7769,6 +7837,36 @@ mod tests {
         input.pointer_pos = (430.0, 338.0);
         assert!(arena.scope(|bump| app.frame(&mut canvas, &mut text, &input, &theme, bump)));
         assert_eq!(app.cfg.theme_preset.as_str(), "light");
+    }
+
+    #[test]
+    fn compact_sidebar_scrolls_and_captures_release_outside_navigation() {
+        let mut app = SettingsApp::new(
+            ArenaConfig::default(),
+            ViewMode::Category(SettingsCategory::Appearance),
+            false,
+        );
+        let mut arena = CycleArena::new();
+        let mut canvas = SurfaceCanvas::new(760, 480).unwrap();
+        let mut text = TextEngine::new();
+        let theme = Theme::lxqt_dark();
+        let mut input = InputState::new();
+        input.pointer_pos = (204.0, 170.0);
+        input.pointer_pressed = true;
+        input.pointer_just_pressed = true;
+        assert!(arena.scope(|bump| app.frame(&mut canvas, &mut text, &input, &theme, bump)));
+        assert!(app.sidebar_scroll.pointer_captured());
+        input.pointer_just_pressed = false;
+        input.pointer_pos.1 = 350.0;
+        assert!(arena.scope(|bump| app.frame(&mut canvas, &mut text, &input, &theme, bump)));
+        assert!(app.sidebar_scroll.offset() > 100.0);
+        input.pointer_pressed = false;
+        input.pointer_just_released = true;
+        input.pointer_pos = (700.0, 454.0);
+        assert!(arena.scope(|bump| app.frame(&mut canvas, &mut text, &input, &theme, bump)));
+        assert!(!app.sidebar_scroll.pointer_captured());
+        assert_eq!(app.appearance_tab, 0);
+        assert_eq!(app.next_timer_timeout(), None);
     }
 
     #[test]

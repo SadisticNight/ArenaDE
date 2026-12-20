@@ -193,6 +193,9 @@ fn resolve_app_icon(app_id: &str) -> InlineStr<96> {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct QuickLaunchEntry {
+    desktop_source: InlineStr<256>,
+    desktop_id: InlineStr<64>,
+    startup_wm_class: InlineStr<64>,
     label: InlineStr<24>,
     cmd: InlineStr<256>,
     icon: InlineStr<48>,
@@ -414,7 +417,10 @@ fn pinned_matches(pin: &QuickLaunchEntry, win: &ToplevelSlot) -> bool {
     let app = raw_app.strip_suffix(".desktop").unwrap_or(raw_app);
     let firefox_launcher =
         cmd.eq_ignore_ascii_case("firefox") || cmd.eq_ignore_ascii_case("firefox-esr");
-    app.eq_ignore_ascii_case(cmd)
+    (!pin.desktop_id.is_empty() && app.eq_ignore_ascii_case(pin.desktop_id.as_str()))
+        || (!pin.startup_wm_class.is_empty()
+            && raw_app.eq_ignore_ascii_case(pin.startup_wm_class.as_str()))
+        || app.eq_ignore_ascii_case(cmd)
         || (firefox_launcher
             && ["firefox", "firefox-esr", "firefox_firefox"]
                 .iter()
@@ -1145,6 +1151,7 @@ fn parse_desktop_quicklaunch(path_or_id: &str) -> Option<QuickLaunchEntry> {
     let mut in_main = false;
     let mut label = InlineStr::<24>::new();
     let mut raw_exec = None;
+    let mut startup_wm_class = InlineStr::new();
     let mut icon = InlineStr::<48>::from_str_truncate("application-x-executable");
     for line in raw.lines() {
         let t = line.trim();
@@ -1160,6 +1167,7 @@ fn parse_desktop_quicklaunch(path_or_id: &str) -> Option<QuickLaunchEntry> {
                 "Name" if label.is_empty() => label = InlineStr::from_str_truncate(v.trim()),
                 "Exec" if raw_exec.is_none() => raw_exec = Some(v.trim()),
                 "Icon" => icon = InlineStr::from_str_truncate(v.trim()),
+                "StartupWMClass" => startup_wm_class = InlineStr::from_str_truncate(v.trim()),
                 _ => {}
             }
         }
@@ -1178,11 +1186,29 @@ fn parse_desktop_quicklaunch(path_or_id: &str) -> Option<QuickLaunchEntry> {
     if label.is_empty() {
         label = InlineStr::from_str_truncate(cmd.as_str());
     }
-    Some(QuickLaunchEntry { label, cmd, icon })
+    let source = candidate.to_str()?;
+    let desktop_source = InlineStr::from_str_truncate(source);
+    let id = candidate.file_stem()?.to_str()?;
+    let desktop_id = InlineStr::from_str_truncate(id);
+    // Never retain a truncated path or identity that could match another launcher.
+    if desktop_source.as_str() != source || desktop_id.as_str() != id {
+        return None;
+    }
+    Some(QuickLaunchEntry {
+        desktop_source,
+        desktop_id,
+        startup_wm_class,
+        label,
+        cmd,
+        icon,
+    })
 }
 
 fn parse_quicklaunch(raw: &str) -> ([QuickLaunchEntry; MAX_QUICKLAUNCH], usize) {
     let mut entries = [QuickLaunchEntry {
+        desktop_source: InlineStr::new(),
+        desktop_id: InlineStr::new(),
+        startup_wm_class: InlineStr::new(),
         label: InlineStr::new(),
         cmd: InlineStr::new(),
         icon: InlineStr::new(),
@@ -1204,10 +1230,14 @@ fn parse_quicklaunch(raw: &str) -> ([QuickLaunchEntry; MAX_QUICKLAUNCH], usize) 
         let label = parts.next().unwrap_or("").trim();
         let cmd = parts.next().unwrap_or("").trim();
         let icon = parts.next().unwrap_or("").trim();
+        let source = parts.next().unwrap_or("").trim();
         if cmd.is_empty() {
             continue;
         }
         entries[len] = QuickLaunchEntry {
+            desktop_source: InlineStr::new(),
+            desktop_id: InlineStr::new(),
+            startup_wm_class: InlineStr::new(),
             label: InlineStr::from_str_truncate(if label.is_empty() { cmd } else { label }),
             cmd: InlineStr::from_str_truncate(cmd),
             icon: InlineStr::from_str_truncate(if icon.is_empty() {
@@ -1216,6 +1246,19 @@ fn parse_quicklaunch(raw: &str) -> ([QuickLaunchEntry; MAX_QUICKLAUNCH], usize) 
                 icon
             }),
         };
+        // Resolve metadata only while loading configuration, never during a frame.
+        let source = if source.is_empty() && cmd.ends_with(".desktop") {
+            cmd
+        } else {
+            source
+        };
+        if !source.is_empty() {
+            if let Some(desktop) = parse_desktop_quicklaunch(source) {
+                entries[len].desktop_source = desktop.desktop_source;
+                entries[len].desktop_id = desktop.desktop_id;
+                entries[len].startup_wm_class = desktop.startup_wm_class;
+            }
+        }
         len += 1;
     }
     (entries, len)
@@ -1232,6 +1275,10 @@ fn serialize_quicklaunch(entries: &[QuickLaunchEntry]) -> InlineStr<4096> {
         out.push_str_truncate(e.cmd.as_str());
         out.push_str_truncate("|");
         out.push_str_truncate(e.icon.as_str());
+        if !e.desktop_source.is_empty() {
+            out.push_str_truncate("|");
+            out.push_str_truncate(e.desktop_source.as_str());
+        }
     }
     out
 }
@@ -1663,6 +1710,9 @@ impl PanelLayerApp {
             clock_canvas: SurfaceCanvas::new(320, 64).expect("clock canvas"),
             taskbar_current_desktop: cfg.panel_taskbar_current_desktop,
             ql_add_candidates: [QuickLaunchEntry {
+                desktop_source: InlineStr::new(),
+                desktop_id: InlineStr::new(),
+                startup_wm_class: InlineStr::new(),
                 label: InlineStr::new(),
                 cmd: InlineStr::new(),
                 icon: InlineStr::new(),
@@ -3929,7 +3979,6 @@ impl LayerAppHandler for PanelLayerApp {
         let full = UiRect::new(0.0, 0.0, w, h);
         canvas.clear(ColorRgba::rgba(0, 0, 0, 0));
 
-        let desktop_tiles = self.desktop_flyout_tiles().0;
         match &mut self.popup_state {
             PanelPopupState::None => false,
             PanelPopupState::WidgetBoard => {
@@ -8611,6 +8660,9 @@ mod tests {
             app.plugins_len = 2;
             app.panel_taskbar_grouping = TaskbarGrouping::Always;
             app.quicklaunch[0] = QuickLaunchEntry {
+                desktop_source: InlineStr::new(),
+                desktop_id: InlineStr::new(),
+                startup_wm_class: InlineStr::new(),
                 label: InlineStr::from_str_truncate("VM"),
                 cmd: InlineStr::from_str_truncate(app_id),
                 icon: InlineStr::from_str_truncate("computer"),
@@ -8645,6 +8697,91 @@ mod tests {
     }
 
     #[test]
+    fn desktop_launcher_identity_survives_reload_and_manager_lifecycle() {
+        let directory =
+            std::env::temp_dir().join(format!("rx-panel-launcher-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("virtualbox.desktop");
+        std::fs::write(&path, "[Desktop Entry]\nName=VirtualBox\nExec=VirtualBox\nIcon=virtualbox\nStartupWMClass=VirtualBox Manager\n[Desktop Action Other]\nStartupWMClass=Wrong\n").unwrap();
+        let pin = parse_desktop_quicklaunch(path.to_str().unwrap()).unwrap();
+        assert_eq!(pin.desktop_id.as_str(), "virtualbox");
+        assert_eq!(pin.startup_wm_class.as_str(), "VirtualBox Manager");
+        let serialized = serialize_quicklaunch(&[pin]);
+        let (pins, count) = parse_quicklaunch(serialized.as_str());
+        assert_eq!(count, 1);
+        assert_eq!(pins[0], pin);
+        let (_tx, rx) = mpsc::channel();
+        let mut panel = PanelLayerApp::new(rx);
+        panel.plugins[0] = PanelPlugin::QuickLaunch;
+        panel.plugins[1] = PanelPlugin::Taskbar;
+        panel.plugins_len = 2;
+        panel.panel_taskbar_grouping = TaskbarGrouping::Always;
+        panel.quicklaunch[0] = pin;
+        panel.quicklaunch_len = 1;
+        let mut arena = CycleArena::new();
+        let mut canvas = SurfaceCanvas::new(1280, PANEL_HEIGHT).unwrap();
+        let mut text = TextEngine::new();
+        let theme = Theme::lxqt_dark();
+        arena.scope(|b| panel.frame(&mut canvas, &mut text, &InputState::new(), &theme, b));
+        // Preserve the same pinned ordering key through open/minimize/close/reopen.
+        panel.app_order[0] = Some(AppButtonKey::Pinned(0));
+        for id in ["manager-first", "manager-reopened"] {
+            panel.on_toplevel_event(ToplevelEvent::Opened {
+                id,
+                app_id: "VirtualBox Manager",
+                title: "Oracle VirtualBox Manager",
+            });
+            for minimized in [false, true, false] {
+                panel.on_toplevel_event(ToplevelEvent::State {
+                    id,
+                    active: !minimized,
+                    minimized,
+                    urgent: false,
+                });
+                arena.scope(|b| panel.frame(&mut canvas, &mut text, &InputState::new(), &theme, b));
+                assert_eq!(panel.task_rects_len, 1);
+                assert!(panel
+                    .app_order
+                    .iter()
+                    .flatten()
+                    .all(|key| matches!(key, AppButtonKey::Pinned(0))));
+            }
+            panel.on_toplevel_event(ToplevelEvent::Closed { id });
+            arena.scope(|b| panel.frame(&mut canvas, &mut text, &InputState::new(), &theme, b));
+            assert_eq!(panel.task_rects_len, 0);
+            assert!(panel
+                .app_order
+                .iter()
+                .flatten()
+                .any(|key| matches!(key, AppButtonKey::Pinned(0))));
+        }
+        for id in ["vm-one", "vm-two"] {
+            panel.on_toplevel_event(ToplevelEvent::Opened {
+                id,
+                app_id: "VirtualBoxVM",
+                title: "VM [Running] - Oracle VirtualBox",
+            });
+        }
+        arena.scope(|b| panel.frame(&mut canvas, &mut text, &InputState::new(), &theme, b));
+        assert_eq!(panel.task_rects_len, 2);
+        assert!(panel
+            .toplevels
+            .iter()
+            .all(|(_, win)| !pinned_matches(&pin, win)));
+        // The association comes from desktop metadata, not a VirtualBox special case.
+        let generic = directory.join("org.example.launcher.desktop");
+        std::fs::write(&generic, "[Desktop Entry]\nName=Example\nExec=unrelated-command\nStartupWMClass=Example Window\n").unwrap();
+        let generic_pin = parse_desktop_quicklaunch(generic.to_str().unwrap()).unwrap();
+        let mut window = *panel.toplevels.iter().next().unwrap().1;
+        for app_id in ["Example Window", "org.example.launcher.desktop"] {
+            window.app_id = InlineStr::from_str_truncate(app_id);
+            window.title = InlineStr::from_str_truncate("Example");
+            assert!(pinned_matches(&generic_pin, &window));
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn vm_managers_keep_normal_grouping_and_pinned_matching() {
         for (app_id, title) in [
             ("VirtualBox", "Oracle VirtualBox Manager"),
@@ -8658,6 +8795,9 @@ mod tests {
             let (_tx, rx) = mpsc::channel();
             let mut panel = PanelLayerApp::new(rx);
             let pin = QuickLaunchEntry {
+                desktop_source: InlineStr::new(),
+                desktop_id: InlineStr::new(),
+                startup_wm_class: InlineStr::new(),
                 label: InlineStr::from_str_truncate("Manager"),
                 cmd: InlineStr::from_str_truncate(app_id),
                 icon: InlineStr::from_str_truncate("computer"),
@@ -8690,6 +8830,9 @@ mod tests {
             ("firefox", "org.other.browser", false),
         ] {
             let pin = QuickLaunchEntry {
+                desktop_source: InlineStr::new(),
+                desktop_id: InlineStr::new(),
+                startup_wm_class: InlineStr::new(),
                 label: InlineStr::from_str_truncate("Test"),
                 cmd: InlineStr::from_str_truncate(command),
                 icon: InlineStr::from_str_truncate("test"),

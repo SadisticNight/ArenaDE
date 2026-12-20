@@ -9,6 +9,7 @@ mod popup;
 mod secret_agent;
 mod tray;
 mod vpn_import;
+mod worker;
 
 use core_arena::{CycleArena, InlineStr};
 use core_ui::{
@@ -385,6 +386,37 @@ mod tests {
             assert!(arena.scope(|bump| menu.frame(&mut m_canvas, &mut text, &input, &theme, bump)));
         }
         assert_eq!(arena.allocated_bytes(), m_base);
+    }
+
+    #[test]
+    fn idle_network_interfaces_do_not_request_periodic_redraws() {
+        let mut popup = NetPopupApp::new(false, 0);
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut menu = NetMenuApp::new(false, MenuMode::Context, flag.clone());
+        for _ in 0..100 {
+            assert!(!popup.on_tick());
+            assert!(!popup.poll_background());
+            assert!(!menu.on_tick());
+            assert!(!menu.poll_background());
+        }
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(menu.on_tick());
+    }
+
+    #[test]
+    fn network_snapshot_comparison_detects_visual_changes() {
+        let mut old = NetState::new();
+        let mut new = NetState::new();
+        assert!(old.same_content(&new));
+        new.primary_wifi_strength = 55;
+        assert!(!old.same_content(&new));
+        old.primary_wifi_strength = 55;
+        assert!(old.same_content(&new));
+        new.wifi_dev_path = InlineStr::from_str_truncate("/device/1");
+        assert!(!old.same_content(&new));
+        old.wifi_dev_path = new.wifi_dev_path;
+        new.networking_enabled = false;
+        assert!(!old.same_content(&new));
     }
 
     #[test]

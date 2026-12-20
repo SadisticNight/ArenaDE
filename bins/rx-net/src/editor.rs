@@ -1378,7 +1378,7 @@ impl Editor {
             busy: false,
             save_requested: false,
             dropdown: None,
-            icon_cache: IconCache::new("hicolor"),
+            icon_cache: IconCache::new_persistent_background("hicolor"),
             icons: resolve_editor_icons(),
         };
         app.send(Request::List);
@@ -2346,6 +2346,7 @@ impl XdgAppHandler for Editor {
     }
 
     fn set_waker(&mut self, waker: WakeHandle) {
+        self.icon_cache.set_waker(waker.clone());
         let _ = self.wake.set(waker.clone());
         waker.wake();
     }
@@ -2357,7 +2358,7 @@ impl XdgAppHandler for Editor {
     }
 
     fn poll_background(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.icon_cache.poll();
         if self.save_requested {
             self.save_requested = false;
             let mut edits = Vec::new();
@@ -3209,7 +3210,7 @@ mod tests {
             busy: false,
             save_requested: false,
             dropdown: None,
-            icon_cache: IconCache::new("hicolor"),
+            icon_cache: IconCache::new_persistent_background("hicolor"),
             icons: resolve_editor_icons(),
         };
         let mut arena = CycleArena::new();

@@ -519,27 +519,23 @@ pub fn ensure_css_import(existing: &str, import_line: &str) -> String {
     out
 }
 
-/// Idempotently ensures Firefox `user.js` enables `userChrome.css` and `browser.tabs.inTitlebar`.
+/// Idempotently ensures Firefox `user.js` enables `userChrome.css` and requests the system title bar.
 pub fn ensure_firefox_user_js(existing: &str) -> String {
     let prefs = [
         (
             "toolkit.legacyUserProfileCustomizations.stylesheets",
             "true",
         ),
-        ("browser.tabs.inTitlebar", "1"),
+        ("browser.tabs.inTitlebar", "0"),
     ];
     let mut lines: Vec<String> = existing.lines().map(str::to_string).collect();
     for (pref, val) in prefs {
         let target = format!(r#"user_pref("{pref}", {val});"#);
         let needle = format!(r#"user_pref("{pref}""#);
-        if let Some(slot) = lines
-            .iter_mut()
-            .find(|l| l.trim_start().starts_with(&needle))
-        {
-            *slot = target;
-        } else {
-            lines.push(target);
-        }
+        // Remove every previous assignment, including duplicates: Firefox uses
+        // the last assignment. Preserve all unrelated preferences and comments.
+        lines.retain(|line| !line.trim_start().starts_with(&needle));
+        lines.push(target);
     }
     let mut out = lines.join("\n");
     if !out.ends_with('\n') {
@@ -760,19 +756,20 @@ pub fn ensure_labwc_rc_xml(
             xml.replace_range(start..start + end, &core);
         }
     }
-    for ident in [
-        "*firefox*",
-        "*chromium*",
-        "*chrome*",
-        "*brave*",
-        "*vivaldi*",
-        "*code*",
-        "*discord*",
-        "*obsidian*",
-        "*spotify*",
+    for selector in [
+        "title=\"*Mozilla Firefox*\"",
+        "identifier=\"*firefox*\"",
+        "identifier=\"*chromium*\"",
+        "identifier=\"*chrome*\"",
+        "identifier=\"*brave*\"",
+        "identifier=\"*vivaldi*\"",
+        "identifier=\"*code*\"",
+        "identifier=\"*discord*\"",
+        "identifier=\"*obsidian*\"",
+        "identifier=\"*spotify*\"",
     ] {
         let legacy = format!(
-            "<windowRule identifier=\"{ident}\" serverDecoration=\"no\"><action name=\"SetDecorations\" decorations=\"none\" /></windowRule>"
+            "<windowRule {selector} serverDecoration=\"no\"><action name=\"SetDecorations\" decorations=\"none\" /></windowRule>"
         );
         let compact = |text: &str| {
             text.chars()
@@ -825,6 +822,60 @@ pub fn ensure_labwc_rc_xml(
     xml
 }
 
+// Firefox can register profiles outside its default directory (profiles.ini).
+fn firefox_profiles(home: &Path) -> Vec<std::path::PathBuf> {
+    let mut profiles = Vec::new();
+    for root in [
+        home.join(".mozilla/firefox"),
+        home.join("snap/firefox/common/.mozilla/firefox"),
+        home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"),
+    ] {
+        if let Ok(entries) = std::fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir()
+                    && (path.join("prefs.js").is_file() || path.join("user.js").is_file())
+                {
+                    profiles.push(path);
+                }
+            }
+        }
+        let ini = std::fs::read_to_string(root.join("profiles.ini")).unwrap_or_default();
+        for section in ini.split('[').skip(1) {
+            let Some((name, body)) = section.split_once(']') else {
+                continue;
+            };
+            if !name.starts_with("Profile") {
+                continue;
+            }
+            let mut path = None;
+            let mut relative = true;
+            for line in body.lines() {
+                if let Some((key, value)) = line.split_once('=') {
+                    match key.trim() {
+                        "Path" => path = Some(value.trim()),
+                        "IsRelative" => relative = value.trim() != "0",
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(path) = path.filter(|path| !path.is_empty()) {
+                let path = if relative {
+                    root.join(path)
+                } else {
+                    std::path::PathBuf::from(path)
+                };
+                if path.is_dir() {
+                    profiles.push(path);
+                }
+            }
+        }
+    }
+    profiles.sort();
+    profiles.dedup();
+    profiles
+}
+
 /// Synchronizes the ArenaDE Fluent theme (`labwc`, GTK3, GTK4, and Firefox) from Rust tokens.
 pub fn sync_fluent_theme_in(
     home_dir: &Path,
@@ -847,7 +898,7 @@ pub fn sync_fluent_theme_in(
     let env_path = config_dir.join("labwc/environment");
     let env_prev = std::fs::read_to_string(&env_path).unwrap_or_default();
     let env_next = ensure_env_key(&env_prev, "MOZ_ENABLE_WAYLAND", "1");
-    let env_next = ensure_env_key(&env_next, "MOZ_GTK_TITLEBAR_DECORATION", "client");
+    let env_next = ensure_env_key(&env_next, "MOZ_GTK_TITLEBAR_DECORATION", "system");
     write_if_changed(&env_path, &env_next)?;
 
     let rc_path = config_dir.join("labwc/rc.xml");
@@ -870,9 +921,9 @@ pub fn sync_fluent_theme_in(
         write_if_changed(&main_css_path, &main_next)?;
     }
 
-    // 4. Firefox profiles under ~/.mozilla/firefox/
-    let ff_root = home_dir.join(".mozilla/firefox");
-    if ff_root.is_dir() {
+    // 4. Existing Firefox profiles, including Snap/Flatpak and external paths.
+    let profiles = firefox_profiles(home_dir);
+    if !profiles.is_empty() {
         let mut chrome_css = render_firefox_user_chrome(&tokens);
         if cfg.window_material.kind.uses_texture() {
             let uri =
@@ -883,29 +934,28 @@ pub fn sync_fluent_theme_in(
             use std::fmt::Write;
             let _=writeln!(chrome_css,"\n/* Arena shared CPU titlebar material */\n#navigator-toolbox, :root:-moz-window-inactive #navigator-toolbox {{ background-image: linear-gradient({tint}, {tint}), url(\"{uri}\") !important; background-size: cover !important; }}\n#TabsToolbar, :root:-moz-window-inactive #TabsToolbar {{ background-color: transparent !important; background-image: none !important; }}");
         }
-        if let Ok(entries) = std::fs::read_dir(&ff_root) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if !path.is_dir() {
-                    continue;
-                }
-                let name = entry.file_name();
-                let name_str = name.to_string_lossy();
-                let is_profile = path.join("prefs.js").is_file()
-                    || name_str.ends_with(".default")
-                    || name_str.ends_with(".default-esr");
-                if !is_profile {
-                    continue;
-                }
-                let user_js_path = path.join("user.js");
-                let user_js_prev = std::fs::read_to_string(&user_js_path).unwrap_or_default();
-                let user_js_next = ensure_firefox_user_js(&user_js_prev);
-                write_if_changed(&user_js_path, &user_js_next)?;
-                write_if_changed(&path.join("chrome/userChrome.css"), &chrome_css)?;
-            }
+        for path in profiles {
+            let user_js_path = path.join("user.js");
+            let user_js_prev = std::fs::read_to_string(&user_js_path).unwrap_or_default();
+            let user_js_next = ensure_firefox_user_js(&user_js_prev);
+            write_if_changed(&user_js_path, &user_js_next)?;
+            let chrome_dir = path.join("chrome");
+            write_if_changed(&chrome_dir.join("arenade-fluent.css"), &chrome_css)?;
+            let css_path = chrome_dir.join("userChrome.css");
+            let previous = std::fs::read_to_string(&css_path).unwrap_or_default();
+            let next = if previous
+                .lines()
+                .any(|line| line.trim() == "@import 'arenade-fluent.css';")
+            {
+                previous
+            } else {
+                format!("@import 'arenade-fluent.css';\n{previous}")
+            };
+            write_if_changed(&css_path, &next)?;
         }
     }
 
+    crate::browser_frame::sync_brave_frames(config_dir)?;
     Ok(())
 }
 
@@ -1012,6 +1062,13 @@ mod tests {
         let ff_profile = tmp.join(".mozilla/firefox/test.default-esr");
         std::fs::create_dir_all(&ff_profile).unwrap();
         std::fs::write(ff_profile.join("prefs.js"), "// test\n").unwrap();
+        std::fs::write(ff_profile.join("user.js"), "user_pref(\"privacy.donottrackheader.enabled\", true);\nuser_pref(\"browser.tabs.inTitlebar\", 1);\nuser_pref(\"browser.tabs.inTitlebar\", 2);\n").unwrap();
+        std::fs::create_dir_all(ff_profile.join("chrome")).unwrap();
+        std::fs::write(
+            ff_profile.join("chrome/userChrome.css"),
+            "/* custom */\n#urlbar { color: red; }\n",
+        )
+        .unwrap();
         std::fs::create_dir_all(cfg_dir.join("gtk-3.0")).unwrap();
         std::fs::write(cfg_dir.join("gtk-3.0/gtk.css"), "@import 'colors.css';\n").unwrap();
 
@@ -1027,7 +1084,7 @@ mod tests {
 
         let env = std::fs::read_to_string(cfg_dir.join("labwc/environment")).unwrap();
         assert!(env.contains("MOZ_ENABLE_WAYLAND=1"));
-        assert!(env.contains("MOZ_GTK_TITLEBAR_DECORATION=client"));
+        assert!(env.contains("MOZ_GTK_TITLEBAR_DECORATION=system"));
 
         let rc_xml = std::fs::read_to_string(cfg_dir.join("labwc/rc.xml")).unwrap();
         assert!(rc_xml.contains("<name>ArenaDE-Fluent-Dark</name>"));
@@ -1042,9 +1099,15 @@ mod tests {
 
         let user_js = std::fs::read_to_string(ff_profile.join("user.js")).unwrap();
         assert!(user_js.contains("toolkit.legacyUserProfileCustomizations.stylesheets"));
-        assert!(user_js.contains("browser.tabs.inTitlebar"));
+        assert!(user_js.contains("user_pref(\"browser.tabs.inTitlebar\", 0);"));
+        assert!(user_js.contains("user_pref(\"privacy.donottrackheader.enabled\", true);"));
+        let custom_css = std::fs::read_to_string(ff_profile.join("chrome/userChrome.css")).unwrap();
+        assert_eq!(
+            custom_css,
+            "@import 'arenade-fluent.css';\n/* custom */\n#urlbar { color: red; }\n"
+        );
         let user_chrome =
-            std::fs::read_to_string(ff_profile.join("chrome/userChrome.css")).unwrap();
+            std::fs::read_to_string(ff_profile.join("chrome/arenade-fluent.css")).unwrap();
         assert!(user_chrome.contains(".titlebar-button"));
         assert!(user_chrome.contains("Arena shared CPU titlebar material"));
         assert!(user_chrome.contains("mica.png"));
@@ -1066,6 +1129,31 @@ mod tests {
     }
 
     #[test]
+    fn firefox_discovers_external_and_snap_profiles_without_touching_other_directories() {
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = home.path().join(".mozilla/firefox");
+        std::fs::create_dir_all(root.join("cache")).unwrap();
+        std::fs::write(
+            root.join("profiles.ini"),
+            format!(
+                "[Profile0]\nIsRelative=0\nPath={}\n",
+                outside.path().display()
+            ),
+        )
+        .unwrap();
+        let snap = home
+            .path()
+            .join("snap/firefox/common/.mozilla/firefox/example.default");
+        std::fs::create_dir_all(&snap).unwrap();
+        std::fs::write(snap.join("prefs.js"), "").unwrap();
+        let profiles = firefox_profiles(home.path());
+        assert!(profiles.contains(&outside.path().to_path_buf()));
+        assert!(profiles.contains(&snap));
+        assert_eq!(profiles.len(), 2);
+    }
+
+    #[test]
     fn labwc_migrates_legacy_rules_without_removing_custom_rules() {
         let existing = r#"<labwc_config>
 <core><decoration>client</decoration><gap>7</gap></core>
@@ -1073,6 +1161,7 @@ mod tests {
 <windowRule identifier="*brave*" serverDecoration="no">
   <action name="SetDecorations" decorations="none" />
 </windowRule>
+<windowRule title="*Mozilla Firefox*" serverDecoration="no"><action name="SetDecorations" decorations="none" /></windowRule>
 <windowRule identifier="*code*" serverDecoration="no"><action name="SetDecorations" decorations="none" /></windowRule>
 <windowRule identifier="custom" serverDecoration="no" />
 <windowRule identifier="*brave*"><action name="MoveToDesktop" to="2" /></windowRule>

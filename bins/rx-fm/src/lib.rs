@@ -3827,6 +3827,51 @@ mod tests {
     }
 
     #[test]
+    fn icon_grid_uses_last_complete_row_and_draws_partial_row() {
+        let dir = test_temp_dir("grid_visible_rows");
+        for i in 0..42 {
+            std::fs::create_dir(dir.join(format!("folder_{i:02}"))).unwrap();
+        }
+        let mut app = FmApp::new(dir.clone(), false, false, None);
+        app.view_mode = ViewMode::ExtraLargeIcons;
+        let mut canvas = SurfaceCanvas::new(880, 560).unwrap();
+        let mut text = TextEngine::new();
+        let theme = Theme::lxqt_dark();
+        let palette = FmPalette::from_theme(&theme);
+        let mut arena = CycleArena::new();
+        for height in [524.0, 400.0] {
+            app.motion_regions.clear();
+            arena.scope(|bump| {
+                let count = app.draw_main_content(
+                    &mut canvas,
+                    &mut text,
+                    &InputState::new(),
+                    &theme,
+                    &palette,
+                    bump,
+                    UiRect::new(0.0, 0.0, 880.0, height),
+                    false,
+                    None,
+                    false,
+                    &mut None,
+                    false,
+                );
+                assert_eq!(count, 42);
+            });
+            let third_row = app
+                .motion_regions
+                .iter()
+                .filter(|(_, r)| r.y == 348.0)
+                .map(|(_, r)| *r)
+                .collect::<Vec<_>>();
+            assert_eq!(third_row.len(), 5, "third row missing at height {height}");
+            assert!(third_row.iter().all(|r| r.bottom() <= height));
+            assert_eq!(third_row[0].h, if height == 524.0 { 160.0 } else { 52.0 });
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn idle_frame_does_not_retrigger_poll_background_redraw() {
         let dir = test_temp_dir("idle_poll");
         std::fs::write(dir.join("archivo.txt"), b"ok").unwrap();

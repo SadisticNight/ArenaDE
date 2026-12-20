@@ -5,6 +5,7 @@
 //! Built directly on `smithay-client-toolkit`, `tiny-skia`, `cosmic-text`, and `core-arena`.
 
 pub mod backdrop;
+mod browser_frame;
 pub mod canvas;
 mod caption;
 pub mod materials;

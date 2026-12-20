@@ -359,7 +359,10 @@ config.write_text(text)
 PYAPPEARANCE
 fi
 
-# Sync GTK, Qt, Firefox, and labwc theme/rc.xml before first login.
+# The same native migration runs at session startup: Firefox profiles (including
+# external profiles.ini paths) and Brave Preferences keep unrelated settings.
+# Brave profiles with SingletonLock are deferred until a login with Brave closed.
+# Sync GTK, Qt, browser frames, and labwc theme/rc.xml before first login.
 if ! "$BIN_DIR/rx-config" --sync-theme; then
     echo "Error: no se pudo aplicar el tema. Revisa la salida anterior; respaldo en $BACKUP_DIR." >&2
     exit 1
