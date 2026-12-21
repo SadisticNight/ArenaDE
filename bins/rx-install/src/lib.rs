@@ -144,6 +144,47 @@ fn copy_output(output: &str) -> std::io::Result<()> {
     }
 }
 
+// One start per possible byte/line in the bounded UTF-8 output. Rebuild only
+// when the text changes; rendering can then jump directly to any visible row.
+struct OutputLines {
+    starts: [u16; 4096],
+    count: usize,
+}
+
+impl OutputLines {
+    fn new() -> Self {
+        Self {
+            starts: [0; 4096],
+            count: 0,
+        }
+    }
+
+    fn rebuild(&mut self, output: &InlineStr<4096>) {
+        self.count = 0;
+        let mut offset = 0;
+        for line in output.as_str().split_inclusive('\n') {
+            self.starts[self.count] = offset as u16;
+            self.count += 1;
+            offset += line.len();
+        }
+    }
+
+    fn line<'a>(&self, output: &'a str, index: usize) -> &'a str {
+        let start = usize::from(self.starts[index]);
+        let end = if index + 1 < self.count {
+            usize::from(self.starts[index + 1])
+        } else {
+            output.len()
+        };
+        let line = &output[start..end];
+        if let Some(line) = line.strip_suffix('\n') {
+            line.strip_suffix('\r').unwrap_or(line)
+        } else {
+            line
+        }
+    }
+}
+
 struct Installer {
     step: Step,
     path_text: InlineStr<4096>,
@@ -154,6 +195,7 @@ struct Installer {
     checking: bool,
     receiver: Option<Receiver<ResultInfo>>,
     waker: Option<WakeHandle>,
+    output_lines: OutputLines,
     output_offset: usize,
     output_dragging: bool,
     copy_pending: bool,
@@ -173,6 +215,7 @@ impl Installer {
             checking: false,
             receiver: None,
             waker: None,
+            output_lines: OutputLines::new(),
             output_offset: 0,
             output_dragging: false,
             copy_pending: false,
@@ -250,8 +293,13 @@ impl XdgAppHandler for Installer {
         if let Some(result) = self.receiver.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.receiver = None;
             self.ok = result.ok;
-            self.details = result.message;
-            self.output_offset = self.details.as_str().lines().count().saturating_sub(9);
+            if self.details != result.message {
+                self.details = result.message;
+                self.output_lines.rebuild(&self.details);
+            }
+            // The actual viewport clamps this to its last page, at any height.
+            self.output_offset = usize::MAX;
+            self.output_dragging = false;
             self.copy_status = "Copiar salida";
             if self.checking {
                 self.path = result.path;
@@ -323,11 +371,15 @@ impl XdgAppHandler for Installer {
             let rect = UiRect::new(20.0, start, w - 40.0, h - start - 104.0);
             RectWidget::bordered(rect, theme.bg_widget, theme.border).draw(canvas, theme);
             let visible = ((rect.h - 12.0) / 23.0).floor().max(1.0) as usize;
-            let count = body.lines().count();
+            let count = self.output_lines.count;
             let max = count.saturating_sub(visible);
+            self.output_offset = self.output_offset.min(max);
             if rect.contains(input.pointer_pos.0, input.pointer_pos.1) {
-                self.output_offset = (self.output_offset as f32 + input.scroll_delta_y)
-                    .clamp(0.0, max as f32) as usize;
+                if input.scroll_delta_y > 0.0 {
+                    self.output_offset = self.output_offset.saturating_add(1);
+                } else if input.scroll_delta_y < 0.0 {
+                    self.output_offset = self.output_offset.saturating_sub(1);
+                }
             }
             if input.key_up {
                 self.output_offset = self.output_offset.saturating_sub(1);
@@ -348,12 +400,9 @@ impl XdgAppHandler for Installer {
                 &mut self.output_offset,
                 &mut self.output_dragging,
             );
-            for (i, line) in body
-                .lines()
-                .skip(self.output_offset)
-                .take(visible)
-                .enumerate()
-            {
+            let end = self.output_offset.saturating_add(visible).min(count);
+            for (i, index) in (self.output_offset..end).enumerate() {
+                let line = self.output_lines.line(body, index);
                 canvas.draw_text(
                     text,
                     line,
@@ -380,6 +429,7 @@ impl XdgAppHandler for Installer {
             .clicked;
             if copy {
                 self.copy_pending = true;
+                self.copy_status = "Copiando…";
                 if let Some(waker) = &self.waker {
                     waker.wake();
                 }
@@ -495,6 +545,40 @@ pub fn run_main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn indexed_output_matches_lines_and_invalidates_previous_content() {
+        let mut index = OutputLines::new();
+        for value in ["", "\n", "uno\n", "éxito\r\n\nfalló 🦀\r", "corto"] {
+            let output = InlineStr::from_str_truncate(value);
+            index.rebuild(&output);
+            let expected: Vec<_> = value.lines().collect();
+            assert_eq!(index.count, expected.len());
+            for (i, expected) in expected.iter().enumerate() {
+                assert_eq!(index.line(output.as_str(), i), *expected);
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_output_handles_maximum_line_count_and_direct_last_row() {
+        let mut output = InlineStr::<4096>::new();
+        while output.len() < 4096 {
+            output.push_str_truncate("\n");
+        }
+        let mut index = OutputLines::new();
+        index.rebuild(&output);
+        assert_eq!(index.count, 4096);
+        assert_eq!(index.line(output.as_str(), 4095), "");
+    }
+
+    #[test]
+    fn idle_installer_does_not_request_background_redraw() {
+        let mut app = Installer::new("");
+        for _ in 0..100 {
+            assert!(!app.poll_background());
+        }
+    }
+
     #[test]
     fn apt_uses_absolute_path_as_single_argument() {
         let path = Path::new("/tmp/paquete con espacios.deb");
