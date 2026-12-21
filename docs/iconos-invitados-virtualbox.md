@@ -6,6 +6,10 @@ Los PNG RGBA transparentes se guardan en `assets/icons/ArenaDE-Cobre/scalable/ap
 
 ## Aplicación a una VM
 
+Revisión de Kali: se reemplazó el dragón genérico por una adaptación cristalina de la silueta oficial obtenida de `https://www.kali.org/images/kali-dragon-icon.svg`: trazos blancos/plateados, cuernos largos hacia la izquierda, cuerpo fino y arco azul posterior. Se modificaron únicamente los dos PNG `vbox-kali`. Las variantes compuestas VirtualBox+Ubuntu y VirtualBox+Kali descartadas no se instalaron y sus imágenes generadas se eliminaron. Ubuntu conserva su icono anterior. Prompt de esta revisión: reproducir fielmente la geometría del dragón oficial en cristal blanco/plateado, arco zafiro, biseles luminosos y reflejos iridiscentes, exterior transparente; herramienta integrada `imagegen`.
+
+La barra actual ya resuelve `vbox-kali` y `vbox-ubuntu` para las VMs reconocidas; esta revisión solo sustituye el recurso gráfico de Kali. Verificación de dimensiones, RGBA y transparencia completada; tests, compilación y comprobación en sesión real quedan a cargo del usuario por su instrucción en este chat.
+
 Con la VM apagada, VirtualBox permite asignar un PNG mediante `VBoxManage modifyvm --icon-file`. Ejemplo desde la raíz del repositorio:
 
 ```bash
