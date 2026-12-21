@@ -387,7 +387,7 @@ impl SessionSettings {
             ("TERM", self.terminal.as_str().to_string()),
             ("TERMINAL", self.terminal.as_str().to_string()),
             ("MOZ_ENABLE_WAYLAND", "1".to_string()),
-            ("MOZ_GTK_TITLEBAR_DECORATION", "system".to_string()),
+            ("MOZ_GTK_TITLEBAR_DECORATION", "client".to_string()),
             ("GTK_CSD", if self.gtk_csd { "1" } else { "0" }.to_string()),
             (
                 "GTK_OVERLAY_SCROLLING",
@@ -423,9 +423,9 @@ impl SessionSettings {
         std::env::set_var("TERMINAL", self.terminal.as_str());
         std::env::set_var("GTK_CSD", csd);
         std::env::set_var("GTK_OVERLAY_SCROLLING", overlay);
-        // Browser SSD is independent of the GTK CSD preference for other apps.
+        // Browser CSD is independent of the GTK CSD preference for other apps.
         std::env::set_var("MOZ_ENABLE_WAYLAND", "1");
-        std::env::set_var("MOZ_GTK_TITLEBAR_DECORATION", "system");
+        std::env::set_var("MOZ_GTK_TITLEBAR_DECORATION", "client");
         std::env::set_var("XKB_DEFAULT_LAYOUT", self.kb_layout.as_str());
         if !self.kb_variant.is_empty() {
             std::env::set_var("XKB_DEFAULT_VARIANT", self.kb_variant.as_str());
@@ -1310,7 +1310,7 @@ pub fn run_main() {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn browser_ssd_exports_do_not_depend_on_gtk_csd() {
+    fn browser_csd_exports_do_not_depend_on_gtk_csd() {
         for gtk_csd in [true, false] {
             let settings = SessionSettings {
                 gtk_csd,
@@ -1318,7 +1318,7 @@ mod tests {
             };
             let exports = settings.render_shell_exports(None);
             assert!(exports.contains("export MOZ_ENABLE_WAYLAND='1'"));
-            assert!(exports.contains("export MOZ_GTK_TITLEBAR_DECORATION='system'"));
+            assert!(exports.contains("export MOZ_GTK_TITLEBAR_DECORATION='client'"));
             assert!(exports.contains(if gtk_csd {
                 "export GTK_CSD='1'"
             } else {

@@ -9,3 +9,6 @@ core-arena.workspace = true
 core-ui.workspace = true
 portable-pty = { version = "0.9", default-features = false }
 vt100 = "0.18"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }

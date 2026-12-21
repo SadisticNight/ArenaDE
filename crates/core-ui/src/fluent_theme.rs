@@ -768,6 +768,62 @@ pub fn ensure_labwc_rc_xml(
         }
     }
 
+    // Browsers manage their own titlebar, tabs-in-titlebar, and caption buttons (CSD).
+    let has_browser_csd_rule = |haystack: &str, ident: &str| -> bool {
+        let needle = format!("identifier=\"{ident}\"");
+        let mut offset = 0;
+        while let Some(pos) = haystack[offset..].find("<windowRule ") {
+            let start = offset + pos;
+            let Some(end_rel) = haystack[start..].find('>') else {
+                break;
+            };
+            let tag = &haystack[start..=start + end_rel];
+            if tag.contains(&needle) && tag.contains("serverDecoration=\"no\"") {
+                return true;
+            }
+            offset = start + "<windowRule ".len();
+        }
+        false
+    };
+    let mut missing_browser_rules = String::new();
+    for ident in [
+        "*firefox*",
+        "*chromium*",
+        "*chrome*",
+        "*brave*",
+        "*vivaldi*",
+        "*microsoft-edge*",
+        "*opera*",
+        "*librewolf*",
+        "*zen*",
+    ] {
+        if !has_browser_csd_rule(&xml, ident) {
+            use core::fmt::Write as _;
+            let _ = writeln!(
+                missing_browser_rules,
+                "    <windowRule identifier=\"{ident}\" serverDecoration=\"no\" />"
+            );
+        }
+    }
+    if !missing_browser_rules.is_empty() {
+        if let Some(close_pos) = xml.find("</windowRules>") {
+            let prefix = xml[..close_pos].trim_end();
+            let suffix = &xml[close_pos..];
+            xml = format!("{prefix}\n{missing_browser_rules}  {suffix}");
+        } else if let Some(self_close) = xml.find("<windowRules/>").or_else(|| xml.find("<windowRules />")) {
+            let tag_len = if xml[self_close..].starts_with("<windowRules/>") {
+                "<windowRules/>".len()
+            } else {
+                "<windowRules />".len()
+            };
+            let block = format!("<windowRules>\n{missing_browser_rules}  </windowRules>");
+            xml.replace_range(self_close..self_close + tag_len, &block);
+        } else {
+            let block = format!("  <windowRules>\n{missing_browser_rules}  </windowRules>");
+            xml = insert_before_labwc_close(&xml, &block);
+        }
+    }
+
     if !xml.contains("<keyboard>") && !xml.contains("<keyboard/>") {
         let kb = "\
   <keyboard>
@@ -958,6 +1014,7 @@ fn sync_firefox_profile(path: &Path, css: &str, mode: BrowserAppearance) -> Resu
     let user_previous = read_optional_text(&user_path)?;
     let mut user_next = user_previous.clone();
     let migration_marker = path.join(".arenade-browser-appearance-v1");
+    let csd_marker = path.join(".arenade-browser-csd-v2");
     let initialized = read_optional_text(&migration_marker)?.starts_with("initialized");
     let release_legacy = owned && !migration_marker.exists();
     if release_legacy {
@@ -980,11 +1037,31 @@ fn sync_firefox_profile(path: &Path, css: &str, mode: BrowserAppearance) -> Resu
     let prefs_path = path.join("prefs.js");
     let prefs_previous = read_optional_text(&prefs_path)?;
     let mut prefs_next = prefs_previous.clone();
+    // Migrate profiles previously seeded with browser.tabs.inTitlebar = 0 back to
+    // browser-managed CSD (1) once, then leave subsequent user choices untouched.
+    if migration_marker.exists() && !csd_marker.exists() {
+        let had_trailing_nl = prefs_next.ends_with('\n');
+        let mut migrated = prefs_next
+            .lines()
+            .map(|line| {
+                if line.trim() == "user_pref(\"browser.tabs.inTitlebar\", 0);" {
+                    "user_pref(\"browser.tabs.inTitlebar\", 1);"
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if had_trailing_nl && !migrated.is_empty() {
+            migrated.push('\n');
+        }
+        prefs_next = migrated;
+    }
     // Seed defaults once, without user.js overrides that would undo later GUI
-    // changes every time Firefox starts. A user's explicit false/1 is respected.
+    // changes every time Firefox starts. A user's explicit 0/false is respected.
     if !initialized && (mode != BrowserAppearance::Own || release_legacy) {
         for (key, value) in [
-            ("browser.tabs.inTitlebar", "0"),
+            ("browser.tabs.inTitlebar", "1"),
             (
                 "toolkit.legacyUserProfileCustomizations.stylesheets",
                 "true",
@@ -1016,6 +1093,10 @@ fn sync_firefox_profile(path: &Path, css: &str, mode: BrowserAppearance) -> Resu
         } else {
             "legacy overrides released; preferences belong to the user.\n"
         },
+    )?;
+    write_if_changed(
+        &csd_marker,
+        "Browser-managed CSD titlebar preference belongs to the user.\n",
     )
 }
 
@@ -1095,7 +1176,7 @@ pub fn sync_fluent_theme_in(
     let env_path = config_dir.join("labwc/environment");
     let env_prev = std::fs::read_to_string(&env_path).unwrap_or_default();
     let env_next = ensure_env_key(&env_prev, "MOZ_ENABLE_WAYLAND", "1");
-    let env_next = ensure_env_key(&env_next, "MOZ_GTK_TITLEBAR_DECORATION", "system");
+    let env_next = ensure_env_key(&env_next, "MOZ_GTK_TITLEBAR_DECORATION", "client");
     let cursor_theme = cfg.cursor_theme.as_str().trim();
     let env_next = if !cursor_theme.is_empty() {
         ensure_env_key(&env_next, "XCURSOR_THEME", cursor_theme)
@@ -1261,14 +1342,16 @@ mod tests {
 
         let env = std::fs::read_to_string(cfg_dir.join("labwc/environment")).unwrap();
         assert!(env.contains("MOZ_ENABLE_WAYLAND=1"));
-        assert!(env.contains("MOZ_GTK_TITLEBAR_DECORATION=system"));
+        assert!(env.contains("MOZ_GTK_TITLEBAR_DECORATION=client"));
         assert!(env.contains("XCURSOR_THEME=capitaine-cursors"));
         assert!(env.contains("XCURSOR_SIZE=24"));
 
         let rc_xml = std::fs::read_to_string(cfg_dir.join("labwc/rc.xml")).unwrap();
         assert!(rc_xml.contains("<name>ArenaDE-Fluent-Dark</name>"));
         assert!(rc_xml.contains("<decoration>server</decoration>"));
-        assert!(!rc_xml.contains("serverDecoration=\"no\""));
+        assert!(rc_xml.contains(r#"<windowRule identifier="*brave*" serverDecoration="no" />"#));
+        assert!(rc_xml.contains(r#"<windowRule identifier="*firefox*" serverDecoration="no" />"#));
+        assert!(!rc_xml.contains("SetDecorations"));
 
         let gtk3_css = std::fs::read_to_string(cfg_dir.join("gtk-3.0/gtk.css")).unwrap();
         assert!(gtk3_css.contains("@import 'colors.css';"));
@@ -1399,8 +1482,9 @@ mod tests {
         let path = tmp.path().join("prefs.js");
         assert!(std::fs::read_to_string(&path)
             .unwrap()
-            .contains("user_pref(\"browser.tabs.inTitlebar\", 0);"));
-        std::fs::write(&path, "user_pref(\"browser.tabs.inTitlebar\", 1);\n").unwrap();
+            .contains("user_pref(\"browser.tabs.inTitlebar\", 1);"));
+        assert!(tmp.path().join(".arenade-browser-csd-v2").is_file());
+        std::fs::write(&path, "user_pref(\"browser.tabs.inTitlebar\", 0);\n").unwrap();
         sync_firefox_profile(
             tmp.path(),
             "/* automatic */\n",
@@ -1408,8 +1492,8 @@ mod tests {
         )
         .unwrap();
         let prefs = std::fs::read_to_string(&path).unwrap();
-        assert!(prefs.contains("user_pref(\"browser.tabs.inTitlebar\", 1);"));
-        assert!(!prefs.contains("user_pref(\"browser.tabs.inTitlebar\", 0);"));
+        assert!(prefs.contains("user_pref(\"browser.tabs.inTitlebar\", 0);"));
+        assert!(!prefs.contains("user_pref(\"browser.tabs.inTitlebar\", 1);"));
         // Firefox omits preferences reset to their defaults. Absence after
         // initialization is a user choice too, not an invitation to reseed.
         std::fs::write(&path, "// reset by the browser\n").unwrap();
@@ -1422,6 +1506,41 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "// reset by the browser\n"
+        );
+    }
+
+    #[test]
+    fn legacy_v1_firefox_profile_migrates_in_titlebar_to_csd_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(".arenade-browser-appearance-v1"),
+            "initialized; legacy overrides released; preferences belong to the user.\n",
+        )
+        .unwrap();
+        let prefs_path = tmp.path().join("prefs.js");
+        std::fs::write(&prefs_path, "user_pref(\"browser.tabs.inTitlebar\", 0);\n").unwrap();
+        sync_firefox_profile(
+            tmp.path(),
+            "/* automatic */\n",
+            BrowserAppearance::Automatic,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&prefs_path).unwrap(),
+            "user_pref(\"browser.tabs.inTitlebar\", 1);\n"
+        );
+        assert!(tmp.path().join(".arenade-browser-csd-v2").is_file());
+        // Subsequent user choice is preserved.
+        std::fs::write(&prefs_path, "user_pref(\"browser.tabs.inTitlebar\", 0);\n").unwrap();
+        sync_firefox_profile(
+            tmp.path(),
+            "/* automatic */\n",
+            BrowserAppearance::Automatic,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&prefs_path).unwrap(),
+            "user_pref(\"browser.tabs.inTitlebar\", 0);\n"
         );
     }
 
@@ -1468,6 +1587,9 @@ mod tests {
         let updated = ensure_labwc_rc_xml(existing, &tokens, "Sans");
         assert!(updated.contains("<decoration>server</decoration><gap>7</gap>"));
         assert!(!updated.contains("SetDecorations"));
+        assert!(updated.contains(r#"<windowRule identifier="*brave*" serverDecoration="no" />"#));
+        assert!(updated.contains(r#"<windowRule identifier="*firefox*" serverDecoration="no" />"#));
+        assert!(!updated.contains(r#"identifier="*code*"#));
         assert!(updated.contains(r#"identifier="custom" serverDecoration="no""#));
         assert!(updated.contains(r#"name="MoveToDesktop" to="2""#));
         assert_eq!(updated, ensure_labwc_rc_xml(&updated, &tokens, "Sans"));

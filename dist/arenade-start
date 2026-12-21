@@ -6,7 +6,7 @@ export PATH="$HOME/.local/bin:$PATH"
 export XDG_CURRENT_DESKTOP="ArenaDE"
 export XDG_SESSION_TYPE="wayland"
 export MOZ_ENABLE_WAYLAND=1
-export MOZ_GTK_TITLEBAR_DECORATION=system
+export MOZ_GTK_TITLEBAR_DECORATION=client
 export QT_QPA_PLATFORM="wayland;xcb"
 if [ ! -d /sys/module/vmwgfx ]; then
     export ELECTRON_OZONE_PLATFORM_HINT="${ELECTRON_OZONE_PLATFORM_HINT:-auto}"
@@ -71,10 +71,31 @@ fi
 
 # Asegurar configuración de xdg-desktop-portal (file pickers / screen-sharing Wayland)
 PORTAL_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal"
-if [ ! -f "$PORTAL_DIR/arenade-portals.conf" ]; then
+ensure_portal_config() {
+    PORTAL_FILE="$PORTAL_DIR/arenade-portals.conf"
+    PORTAL_MODE="${1:-labwc}"
     mkdir -p "$PORTAL_DIR"
-    printf '[preferred]\ndefault=gtk;kde\n' > "$PORTAL_DIR/arenade-portals.conf"
-fi
+    if [ -f "$PORTAL_FILE" ]; then
+        CURRENT_PORTAL="$(cat "$PORTAL_FILE" 2>/dev/null || true)"
+        LEGACY_PORTAL=$(printf '[preferred]\ndefault=gtk;kde')
+        WLR_ONLY_PORTAL=$(printf '[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.ScreenCast=wlr\norg.freedesktop.impl.portal.Screenshot=wlr')
+        LABWC_PORTAL=$(printf '[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.ScreenCast=arenade;wlr\norg.freedesktop.impl.portal.Screenshot=wlr')
+        KWIN_PORTAL=$(printf '[preferred]\ndefault=gtk;kde\norg.freedesktop.impl.portal.ScreenCast=kde\norg.freedesktop.impl.portal.Screenshot=kde')
+        case "$CURRENT_PORTAL" in
+            "$LEGACY_PORTAL"|"$WLR_ONLY_PORTAL"|"$LABWC_PORTAL"|"$KWIN_PORTAL") ;;
+            *) return 0 ;;
+        esac
+    fi
+    case "$PORTAL_MODE" in
+        kwin)
+            printf '[preferred]\ndefault=gtk;kde\norg.freedesktop.impl.portal.ScreenCast=kde\norg.freedesktop.impl.portal.Screenshot=kde\n' > "$PORTAL_FILE"
+            ;;
+        *)
+            printf '[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.ScreenCast=arenade;wlr\norg.freedesktop.impl.portal.Screenshot=wlr\n' > "$PORTAL_FILE"
+            ;;
+    esac
+}
+ensure_portal_config labwc
 
 if command -v dbus-update-activation-environment >/dev/null 2>&1; then
     dbus-update-activation-environment \
@@ -101,6 +122,7 @@ if [ -n "${WAYLAND_DISPLAY:-}" ]; then
 fi
 
 start_kwin() {
+    ensure_portal_config kwin
     SNAP_PLUGIN_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/arenade/qt-plugins"
     if ( [ -r "$SNAP_PLUGIN_DIR/kwin/effects/plugins/arenade_snap.so" ] ||
          [ -r "$SNAP_PLUGIN_DIR/kwin/effects/plugins/arenade_shot.so" ] ) &&
@@ -162,6 +184,7 @@ labwc_is_supported() {
 }
 
 start_labwc() {
+    ensure_portal_config labwc
     if ! labwc_is_supported; then
         ver="$(labwc_version)"
         echo "ArenaDE aviso: labwc ${ver:-desconocido} es anterior a 0.20.3; los clics en rx-panel/rx-menu y el tema Fluent requieren labwc >= 0.20.3 o kwin_wayland." >&2

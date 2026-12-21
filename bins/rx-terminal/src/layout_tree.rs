@@ -218,7 +218,7 @@ impl LayoutNode {
                     };
                     *divider_count += 1;
                 }
-                let next_len = path_len.saturating_add(1);
+                let next_len = super::verified::next_path_len(path_len);
                 first.collect_layout(
                     r1,
                     path_bits,
@@ -228,10 +228,10 @@ impl LayoutNode {
                     dividers,
                     divider_count,
                 );
-                let right_bit = if path_len < 32 { 1u32 << path_len } else { 0 };
+                let next_bits = super::verified::split_child_path_bits(path_bits, path_len);
                 second.collect_layout(
                     r2,
-                    path_bits | right_bit,
+                    next_bits,
                     next_len,
                     panes,
                     pane_count,
@@ -248,10 +248,10 @@ impl LayoutNode {
             let Self::Split { first, second, .. } = node else {
                 return;
             };
-            if (path_bits >> depth) & 1 == 0 {
-                node = first;
-            } else {
+            if super::verified::path_branch_is_second(path_bits, depth) {
                 node = second;
+            } else {
+                node = first;
             }
         }
         if let Self::Split {
@@ -360,11 +360,7 @@ impl LayoutNode {
             return None;
         }
         let idx = panes.iter().position(|&(id, _)| id == active_id)?;
-        let next = if forward {
-            (idx + 1) % panes.len()
-        } else {
-            (idx + panes.len() - 1) % panes.len()
-        };
+        let next = super::verified::cycle_index(idx, panes.len(), forward);
         Some(panes[next].0)
     }
 }

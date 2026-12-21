@@ -1,5 +1,7 @@
 //! One-shot, lossless migration of Brave's Linux frame preference.
 //!
+//! Restores browser-managed client-side decorations (`custom_chrome_frame: true`)
+//! so Brave draws its own titlebar and minimize/maximize/close controls.
 //! Never edit a running Chromium profile: it owns Preferences and may overwrite it.
 use std::ops::Range;
 use std::path::Path;
@@ -208,8 +210,12 @@ fn set_member(text: &str, key: &str, value: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn system_frame(text: &str, mode: BrowserAppearance) -> Result<String, String> {
-    if mode == BrowserAppearance::Own {
+fn browser_managed_frame(
+    text: &str,
+    mode: BrowserAppearance,
+    migrating_legacy: bool,
+) -> Result<String, String> {
+    if mode == BrowserAppearance::Own && !migrating_legacy {
         return Ok(text.to_string());
     }
     let mut json = Json { text, pos: 0 };
@@ -223,7 +229,7 @@ fn system_frame(text: &str, mode: BrowserAppearance) -> Result<String, String> {
     } else {
         "{}"
     };
-    if mode == BrowserAppearance::Automatic {
+    if mode == BrowserAppearance::Automatic && !migrating_legacy {
         let mut json = Json {
             text: browser,
             pos: 0,
@@ -238,14 +244,11 @@ fn system_frame(text: &str, mode: BrowserAppearance) -> Result<String, String> {
             return Ok(text.to_string());
         }
     }
-    let browser = set_member(browser, "custom_chrome_frame", "false")?;
+    let browser = set_member(browser, "custom_chrome_frame", "true")?;
     set_member(text, "browser", &browser)
 }
 
 pub(crate) fn sync_brave_frames(config_dir: &Path, mode: BrowserAppearance) -> Result<(), String> {
-    if mode == BrowserAppearance::Own {
-        return Ok(());
-    }
     for channel in [
         "Brave-Browser",
         "Brave-Browser-Beta",
@@ -254,7 +257,7 @@ pub(crate) fn sync_brave_frames(config_dir: &Path, mode: BrowserAppearance) -> R
         let root = config_dir.join("BraveSoftware").join(channel);
         // A dangling SingletonLock can belong to another host. Skip conservatively.
         if root.join("SingletonLock").symlink_metadata().is_ok() {
-            eprintln!("ArenaDE: Brave en uso; marco del sistema pendiente para {} (reinicia la sesión con Brave cerrado)", root.display());
+            eprintln!("ArenaDE: Brave en uso; marco del navegador pendiente para {} (reinicia la sesión con Brave cerrado)", root.display());
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&root) else {
@@ -266,18 +269,23 @@ pub(crate) fn sync_brave_frames(config_dir: &Path, mode: BrowserAppearance) -> R
             if !path.is_file() {
                 continue;
             }
-            let initialized = entry.path().join(".arenade-frame-initialized");
-            if mode == BrowserAppearance::Automatic && initialized.exists() {
+            let csd_marker = entry.path().join(".arenade-browser-csd-v2");
+            let legacy_marker = entry.path().join(".arenade-frame-initialized");
+            let migrating_legacy = legacy_marker.exists() && !csd_marker.exists();
+            if mode == BrowserAppearance::Own && !migrating_legacy {
+                continue;
+            }
+            if mode == BrowserAppearance::Automatic && csd_marker.exists() {
                 continue;
             }
             let previous = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            let next =
-                system_frame(&previous, mode).map_err(|e| format!("{}: {e}", path.display()))?;
+            let next = browser_managed_frame(&previous, mode, migrating_legacy)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             if previous == next {
-                if !initialized.exists() {
+                if !csd_marker.exists() {
                     std::fs::write(
-                        &initialized,
-                        "Initial frame preference belongs to the user.\n",
+                        &csd_marker,
+                        "Browser-managed CSD frame preference belongs to the user.\n",
                     )
                     .map_err(|e| e.to_string())?;
                 }
@@ -300,10 +308,10 @@ pub(crate) fn sync_brave_frames(config_dir: &Path, mode: BrowserAppearance) -> R
                 .map_err(|e| e.to_string())?;
             temp.write_all(next.as_bytes()).map_err(|e| e.to_string())?;
             temp.persist(&path).map_err(|e| e.to_string())?;
-            if !initialized.exists() {
+            if !csd_marker.exists() {
                 std::fs::write(
-                    &initialized,
-                    "Initial frame preference belongs to the user.\n",
+                    &csd_marker,
+                    "Browser-managed CSD frame preference belongs to the user.\n",
                 )
                 .map_err(|e| e.to_string())?;
             }
@@ -326,7 +334,8 @@ mod tests {
         sync_brave_frames(tmp.path(), BrowserAppearance::Automatic).unwrap();
         assert!(std::fs::read_to_string(&prefs)
             .unwrap()
-            .contains("custom_chrome_frame"));
+            .contains("\"custom_chrome_frame\":true"));
+        assert!(profile.join(".arenade-browser-csd-v2").is_file());
         std::fs::write(&prefs, r#"{"extensions":{"theme":{"id":"my-theme"}}}"#).unwrap();
         sync_brave_frames(tmp.path(), BrowserAppearance::Automatic).unwrap();
         assert_eq!(
@@ -336,22 +345,47 @@ mod tests {
     }
 
     #[test]
+    fn legacy_initialized_profile_migrates_back_to_browser_csd_once() {
+        for mode in [BrowserAppearance::Automatic, BrowserAppearance::Own] {
+            let tmp = tempfile::tempdir().unwrap();
+            let profile = tmp.path().join("BraveSoftware/Brave-Browser/Default");
+            std::fs::create_dir_all(&profile).unwrap();
+            let prefs = profile.join("Preferences");
+            std::fs::write(profile.join(".arenade-frame-initialized"), "legacy\n").unwrap();
+            std::fs::write(&prefs, r#"{"browser":{"custom_chrome_frame":false}}"#).unwrap();
+            sync_brave_frames(tmp.path(), mode).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&prefs).unwrap(),
+                r#"{"browser":{"custom_chrome_frame":true}}"#
+            );
+            assert!(profile.join(".arenade-browser-csd-v2").is_file());
+            // Subsequent user choice is preserved.
+            std::fs::write(&prefs, r#"{"browser":{"custom_chrome_frame":false}}"#).unwrap();
+            sync_brave_frames(tmp.path(), mode).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&prefs).unwrap(),
+                r#"{"browser":{"custom_chrome_frame":false}}"#
+            );
+        }
+    }
+
+    #[test]
     fn automatic_frame_never_changes_an_existing_user_selection_or_theme() {
-        let original = r#"{"browser":{"custom_chrome_frame":true},"extensions":{"theme":{"id":"custom-theme"}}}"#;
+        let original = r#"{"browser":{"custom_chrome_frame":false},"extensions":{"theme":{"id":"custom-theme"}}}"#;
         assert_eq!(
-            system_frame(original, BrowserAppearance::Automatic).unwrap(),
+            browser_managed_frame(original, BrowserAppearance::Automatic, false).unwrap(),
             original
         );
         assert_eq!(
-            system_frame(original, BrowserAppearance::Own).unwrap(),
+            browser_managed_frame(original, BrowserAppearance::Own, false).unwrap(),
             original
         );
         let absent = r#"{"extensions":{"theme":{"id":"custom-theme"}}}"#;
-        let next = system_frame(absent, BrowserAppearance::Automatic).unwrap();
+        let next = browser_managed_frame(absent, BrowserAppearance::Automatic, false).unwrap();
         assert!(next.contains("\"id\":\"custom-theme\""));
-        assert!(next.contains("\"custom_chrome_frame\":false"));
+        assert!(next.contains("\"custom_chrome_frame\":true"));
         assert_eq!(
-            system_frame(&next, BrowserAppearance::Automatic).unwrap(),
+            browser_managed_frame(&next, BrowserAppearance::Automatic, false).unwrap(),
             next
         );
     }
@@ -364,7 +398,7 @@ mod tests {
         let profile = root.join("Profile 2");
         std::fs::create_dir_all(&profile).unwrap();
         let path = profile.join("Preferences");
-        let original = r#"{"browser":{"custom_chrome_frame":true},"homepage":"about:blank"}"#;
+        let original = r#"{"browser":{"custom_chrome_frame":false},"homepage":"about:blank"}"#;
         std::fs::write(&path, original).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         symlink("another-host-123", root.join("SingletonLock")).unwrap();
@@ -374,7 +408,7 @@ mod tests {
         sync_brave_frames(tmp.path(), BrowserAppearance::Arena).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            original.replace("true", "false")
+            original.replace("false", "true")
         );
         assert_eq!(
             std::fs::read_to_string(path.with_extension("arenade-frame.bak")).unwrap(),
@@ -396,26 +430,27 @@ mod tests {
 
     #[test]
     fn changes_only_the_frame_and_preserves_unrelated_preferences() {
-        let system_frame = |text: &str| super::system_frame(text, BrowserAppearance::Arena);
-        let original = r#"{ "other": ["browser", {"custom_chrome_frame":true}], "browser": {"custom_chrome_frame": true,"theme":"cobre"}, "unicode":"á" }"#;
-        let expected = original.replacen("true,\"theme\"", "false,\"theme\"", 1);
-        let next = system_frame(original).unwrap();
+        let browser_frame =
+            |text: &str| super::browser_managed_frame(text, BrowserAppearance::Arena, false);
+        let original = r#"{ "other": ["browser", {"custom_chrome_frame":false}], "browser": {"custom_chrome_frame": false,"theme":"cobre"}, "unicode":"á" }"#;
+        let expected = original.replacen("false,\"theme\"", "true,\"theme\"", 1);
+        let next = browser_frame(original).unwrap();
         assert_eq!(next, expected);
-        assert_eq!(system_frame(&next).unwrap(), next);
+        assert_eq!(browser_frame(&next).unwrap(), next);
         assert_eq!(
-            system_frame("{}").unwrap(),
-            r#"{"browser":{"custom_chrome_frame":false}}"#
+            browser_frame("{}").unwrap(),
+            r#"{"browser":{"custom_chrome_frame":true}}"#
         );
-        assert!(system_frame(r#"{"browser":false}"#).is_err());
-        assert!(system_frame(r#"{"browser":{},"browser":{}}"#).is_err());
-        assert!(system_frame("{broken").is_err());
+        assert!(browser_frame(r#"{"browser":false}"#).is_err());
+        assert!(browser_frame(r#"{"browser":{},"browser":{}}"#).is_err());
+        assert!(browser_frame("{broken").is_err());
         for number in ["NaN", "+1", "01", "1.", "1e", "--1"] {
-            assert!(system_frame(&format!("{{\"other\":{number}}}")).is_err());
+            assert!(browser_frame(&format!("{{\"other\":{number}}}")).is_err());
         }
-        assert!(system_frame(r#"{"number":-1.25e+3000}"#).is_ok());
+        assert!(browser_frame(r#"{"number":-1.25e+3000}"#).is_ok());
         assert_eq!(
-            system_frame(r#"{"\u0062rowser":{"custom_chrome_frame":true}}"#).unwrap(),
-            r#"{"\u0062rowser":{"custom_chrome_frame":false}}"#
+            browser_frame(r#"{"\u0062rowser":{"custom_chrome_frame":false}}"#).unwrap(),
+            r#"{"\u0062rowser":{"custom_chrome_frame":true}}"#
         );
     }
 }

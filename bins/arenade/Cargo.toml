@@ -40,5 +40,6 @@ rx-terminal = { path = "../rx-terminal" }
 rx-dm = { path = "../rx-dm" }
 rx-material = { path = "../rx-material" }
 rx-snap = { path = "../rx-snap" }
+rx-portal = { path = "../rx-portal" }
 
 rx-install = { path = "../rx-install" }

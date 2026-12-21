@@ -40,6 +40,7 @@ members = [
     "bins/rx-terminal",
     "bins/rx-dm",
     "bins/rx-snap",
+    "bins/rx-portal",
 ]
 
 [workspace.package]
@@ -66,6 +67,7 @@ png = "0.18.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "ico", "tiff"] }
 cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }
 zbus = "5.19"
+pipewire = "0.9"
 ksni = { version = "0.3.7", default-features = false, features = ["async-io", "blocking"] }
 x11rb = "0.13"
 rustix = { version = "1.1", features = ["event"] }

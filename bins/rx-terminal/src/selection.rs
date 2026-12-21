@@ -94,16 +94,10 @@ fn step_next(screen: &Screen, pt: AbsPoint) -> Option<AbsPoint> {
     if cols == 0 {
         return None;
     }
-    let width = if screen
+    let is_wide = screen
         .cell_abs(pt.row, pt.col)
-        .is_some_and(vt100::Cell::is_wide)
-    {
-        2
-    } else {
-        1
-    };
-    let next_col = pt.col + width;
-    if next_col < cols {
+        .is_some_and(vt100::Cell::is_wide);
+    if let Some(next_col) = super::verified::step_next_col(pt.col, is_wide, cols) {
         return Some(AbsPoint {
             row: pt.row,
             col: next_col,
@@ -131,13 +125,10 @@ fn normalize_wide_start(screen: &Screen, mut pt: AbsPoint) -> AbsPoint {
 
 fn normalize_wide_end(screen: &Screen, mut pt: AbsPoint) -> AbsPoint {
     let cols = screen.row_len_abs(pt.row) as u16;
-    if screen
+    let is_wide = screen
         .cell_abs(pt.row, pt.col)
-        .is_some_and(vt100::Cell::is_wide)
-        && pt.col + 1 < cols
-    {
-        pt.col += 1;
-    }
+        .is_some_and(vt100::Cell::is_wide);
+    pt.col = super::verified::normalize_wide_end_col(pt.col, is_wide, cols);
     pt
 }
 
@@ -169,11 +160,12 @@ pub(super) fn line_bounds(screen: &Screen, row: usize, cols: u16) -> (AbsPoint, 
     if total == 0 {
         return (AbsPoint { row: 0, col: 0 }, AbsPoint { row: 0, col: 0 });
     }
-    let mut start_row = row.min(total - 1);
+    let clamped_row = super::verified::clamp_row_index(row, total);
+    let mut start_row = clamped_row;
     while start_row > 0 && screen.row_wrapped_abs(start_row - 1) {
         start_row -= 1;
     }
-    let mut end_row = row.min(total - 1);
+    let mut end_row = clamped_row;
     while end_row + 1 < total && screen.row_wrapped_abs(end_row) {
         end_row += 1;
     }
@@ -185,7 +177,7 @@ pub(super) fn line_bounds(screen: &Screen, row: usize, cols: u16) -> (AbsPoint, 
         },
         AbsPoint {
             row: end_row,
-            col: end_cols - 1,
+            col: super::verified::last_col_index(end_cols),
         },
     )
 }
@@ -247,14 +239,20 @@ impl Selection {
 
     pub fn bounds(&self) -> (AbsPoint, AbsPoint) {
         if self.mode == SelectionMode::Block {
+            let ((start_row, start_col), (end_row, end_col)) = super::verified::block_bounds_ordered(
+                (self.anchor_start.row, self.anchor_start.col),
+                (self.anchor_end.row, self.anchor_end.col),
+                (self.active_start.row, self.active_start.col),
+                (self.active_end.row, self.active_end.col),
+            );
             (
                 AbsPoint {
-                    row: self.anchor_start.row.min(self.active_start.row),
-                    col: self.anchor_start.col.min(self.active_start.col),
+                    row: start_row,
+                    col: start_col,
                 },
                 AbsPoint {
-                    row: self.anchor_end.row.max(self.active_end.row),
-                    col: self.anchor_end.col.max(self.active_end.col),
+                    row: end_row,
+                    col: end_col,
                 },
             )
         } else {
@@ -268,10 +266,13 @@ impl Selection {
     pub fn contains(&self, abs_row: usize, col: u16) -> bool {
         let (start, end) = self.bounds();
         if self.mode == SelectionMode::Block {
-            abs_row >= start.row && abs_row <= end.row && col >= start.col && col <= end.col
+            super::verified::point_in_block_range(
+                abs_row, col, start.row, start.col, end.row, end.col,
+            )
         } else {
-            let pt = AbsPoint { row: abs_row, col };
-            pt >= start && pt <= end
+            super::verified::point_in_linear_range(
+                abs_row, col, start.row, start.col, end.row, end.col,
+            )
         }
     }
 
@@ -281,7 +282,7 @@ impl Selection {
         if total == 0 || start.row >= total {
             return String::new();
         }
-        let end_row = end.row.min(total - 1);
+        let end_row = super::verified::clamp_row_index(end.row, total);
         let mut result = String::new();
         for row in start.row..=end_row {
             let (first, last) = if self.mode == SelectionMode::Block {
@@ -291,7 +292,7 @@ impl Selection {
                 let last = if row == end_row {
                     end.col
                 } else {
-                    cols.saturating_sub(1)
+                    super::verified::last_col_index(cols)
                 };
                 (first, last)
             };

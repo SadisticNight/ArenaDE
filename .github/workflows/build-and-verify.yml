@@ -1,0 +1,155 @@
+name: Build and Verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verus:
+    name: Verus + Z3 Formal Verification
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download and install Verus (x86-linux)
+        run: |
+          set -eu
+          RELEASE_JSON="$RUNNER_TEMP/verus-release.json"
+          curl -fsSL -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/verus-lang/verus/releases/latest \
+            -o "$RELEASE_JSON"
+
+          VERUS_URL="$(python3 - "$RELEASE_JSON" <<'PY'
+          import json, sys
+          with open(sys.argv[1], "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+          for asset in data.get("assets", []):
+              name = asset.get("name", "")
+              if "x86-linux" in name and name.endswith(".zip"):
+                  print(asset["browser_download_url"])
+                  sys.exit(0)
+          sys.exit(1)
+          PY
+          )"
+
+          mkdir -p "$RUNNER_TEMP/verus"
+          curl -fsSL -L "$VERUS_URL" -o "$RUNNER_TEMP/verus.zip"
+          unzip -q "$RUNNER_TEMP/verus.zip" -d "$RUNNER_TEMP/verus"
+
+          VERUS_EXE="$(find "$RUNNER_TEMP/verus" -type f -name verus -perm -u+x | head -n 1)"
+          if [ -z "$VERUS_EXE" ]; then
+            echo "ERROR: no se encontro el binario 'verus' en el archivo descargado" >&2
+            exit 1
+          fi
+          VERUS_DIR="$(dirname "$VERUS_EXE")"
+          echo "$VERUS_DIR" >> "$GITHUB_PATH"
+
+          if ! OUT="$("$VERUS_EXE" --version 2>&1)"; then
+            printf '%s\n' "$OUT"
+            TC="$(printf '%s\n' "$OUT" | sed -n 's/.*rustup toolchain install \([^ `'"'"']*\).*/\1/p' | head -n 1)"
+            if [ -n "$TC" ]; then
+              rustup toolchain install --profile minimal "$TC"
+              "$VERUS_EXE" --version
+            else
+              exit 1
+            fi
+          else
+            printf '%s\n' "$OUT"
+          fi
+
+      - name: Run Verus verification
+        run: ./scripts/verify-verus.sh
+
+  build-and-verify:
+    name: Clippy, Tests & Release Build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Static audits (unsafe & dead_code)
+        run: |
+          set -eu
+          UNSAFE_MATCHES="$(grep -rn "unsafe" crates/ bins/ | grep -v '#!\[forbid(unsafe_code)\]' || true)"
+          if [ -n "$UNSAFE_MATCHES" ]; then
+            echo "ERROR: se encontraron usos prohibidos de unsafe:" >&2
+            echo "$UNSAFE_MATCHES" >&2
+            exit 1
+          fi
+          if grep -rnE '#!?\[allow\([^]]*dead_code' crates/ bins/; then
+            echo "ERROR: no se permite silenciar dead_code" >&2
+            exit 1
+          fi
+
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets --release -- -D warnings
+
+      - name: Run tests
+        run: |
+          cargo test --workspace --release
+          python3 scripts/tests/test_install.py
+          python3 scripts/tests/test_labwc_runtime.py
+
+      - name: Build release binary & self-test
+        run: |
+          cargo build --workspace --release
+          ./target/release/arenade --self-test
+          mkdir -p dist-ci
+          cp ./target/release/arenade dist-ci/arenade-linux-x86_64
+          chmod 755 dist-ci/arenade-linux-x86_64
+          (cd dist-ci && sha256sum arenade-linux-x86_64 > arenade-linux-x86_64.sha256)
+          ls -lh dist-ci/arenade-linux-x86_64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arenade-linux-x86_64
+          path: dist-ci/*
+          retention-days: 14
+
+      - name: Publish rolling ci-latest prerelease
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          if gh release view ci-latest >/dev/null 2>&1; then
+            gh release upload ci-latest \
+              dist-ci/arenade-linux-x86_64 \
+              dist-ci/arenade-linux-x86_64.sha256 \
+              --clobber
+            gh release edit ci-latest \
+              --target "${{ github.sha }}" \
+              --notes "Build automático del commit ${{ github.sha }}"
+          else
+            gh release create ci-latest \
+              dist-ci/arenade-linux-x86_64 \
+              dist-ci/arenade-linux-x86_64.sha256 \
+              --target "${{ github.sha }}" \
+              --prerelease \
+              --title "CI Latest (linux-x86_64)" \
+              --notes "Build automático del commit ${{ github.sha }}"
+          fi

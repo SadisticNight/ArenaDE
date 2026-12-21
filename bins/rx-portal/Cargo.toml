@@ -1,0 +1,16 @@
+[package]
+name = "rx-portal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core-arena.workspace = true
+core-ui.workspace = true
+pipewire.workspace = true
+rustix.workspace = true
+smithay-client-toolkit.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-wlr.workspace = true
+zbus.workspace = true

@@ -106,6 +106,10 @@ if [ "$NO_BUILD" -eq 0 ]; then
         echo "Error: pkg-config no encuentra xkbcommon. Ejecuta ./scripts/install.sh --install-deps" >&2
         exit 1
     fi
+    if ! pkg-config --exists libpipewire-0.3; then
+        echo "Error: falta libpipewire-0.3-dev (requerido para rx-portal). Ejecuta ./scripts/install.sh --install-deps" >&2
+        exit 1
+    fi
     if command -v cc >/dev/null 2>&1; then
         if ! printf 'int main(void){return 0;}\n' | run_limited cc -x c - -L"$ROOT_DIR/.sys-libs" -lxkbcommon -o /dev/null 2>/dev/null; then
             echo "Error: falta libxkbcommon-dev para enlazar ArenaDE (-lxkbcommon)." >&2
@@ -368,7 +372,7 @@ if [ -x "$ROOT_DIR/dist/cosmic-comp" ] && [ ! -e "$BIN_DIR/cosmic-comp" ]; then
     ln -sf "$ROOT_DIR/dist/cosmic-comp" "$BIN_DIR/cosmic-comp"
 fi
 
-for bin in rx-power rx-net rx-leave rx-polkit rx-runner rx-notify rx-session rx-audio rx-shot rx-fm rx-image rx-config rx-bg rx-lock rx-display rx-clip rx-material rx-menu rx-mount rx-settings rx-sudo rx-tasks rx-askpass rx-install rx-globalkeys rx-about rx-calc rx-admin-time rx-admin-user rx-daemon rx-terminal rx-dm rx-snap; do
+for bin in rx-power rx-net rx-leave rx-polkit rx-runner rx-notify rx-session rx-audio rx-shot rx-fm rx-image rx-config rx-bg rx-lock rx-display rx-clip rx-material rx-menu rx-mount rx-settings rx-sudo rx-tasks rx-askpass rx-install rx-globalkeys rx-about rx-calc rx-admin-time rx-admin-user rx-daemon rx-terminal rx-dm rx-snap rx-portal; do
     ln -sf arenade "$BIN_DIR/$bin"
 done
 
@@ -723,6 +727,23 @@ Comment=ArenaDE Wayland Desktop
 Exec=/usr/local/bin/arenade-session
 Type=Application
 DesktopNames=ArenaDE
+EOF
+    $SUDO tee /usr/local/bin/arenade-portal >/dev/null << 'EOF'
+#!/bin/sh
+exec "$HOME/.local/bin/rx-portal"
+EOF
+    $SUDO chmod +x /usr/local/bin/arenade-portal
+    $SUDO install -d /usr/share/dbus-1/services /usr/share/xdg-desktop-portal/portals
+    $SUDO tee /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.arenade.service >/dev/null << 'EOF'
+[D-Bus Service]
+Name=org.freedesktop.impl.portal.desktop.arenade
+Exec=/usr/local/bin/arenade-portal
+EOF
+    $SUDO tee /usr/share/xdg-desktop-portal/portals/arenade.portal >/dev/null << 'EOF'
+[portal]
+DBusName=org.freedesktop.impl.portal.desktop.arenade
+Interfaces=org.freedesktop.impl.portal.ScreenCast;
+UseIn=ArenaDE;
 EOF
 fi
 

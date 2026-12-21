@@ -18,6 +18,7 @@ mod settings_ui;
 mod shell_integration;
 mod shortcuts;
 mod theme_wt;
+mod verified;
 
 use appearance::Appearance;
 use chrome::{

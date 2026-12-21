@@ -3025,8 +3025,8 @@ impl SettingsApp {
             "Al elegir un tema personalizado, su apariencia tiene prioridad.",
             "ArenaDE: Firefox mantiene el material y los controles de ArenaDE.",
             "Propia: Firefox conserva tu CSS y deja de aplicar el estilo ArenaDE.",
-            "Brave conserva sus temas; ArenaDE selecciona el marco del sistema.",
-            "La barra del escritorio sigue el tema de ArenaDE en ambos navegadores.",
+            "Brave conserva sus temas; ArenaDE respeta su marco propio.",
+            "Brave y Firefox gestionan su propia barra de título y botones de ventana.",
             "Pulsa Aplicar y reinicia los navegadores para cargar estos ajustes.",
         ]
         .into_iter()

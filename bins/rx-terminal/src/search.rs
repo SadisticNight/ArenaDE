@@ -15,16 +15,14 @@ pub(super) struct SearchMatch {
 
 impl SearchMatch {
     pub fn contains(&self, abs_row: usize, col: u16) -> bool {
-        let pt = AbsPoint { row: abs_row, col };
-        let start = AbsPoint {
-            row: self.start_abs_row,
-            col: self.start_col,
-        };
-        let end = AbsPoint {
-            row: self.end_abs_row,
-            col: self.end_col,
-        };
-        pt >= start && pt <= end
+        super::verified::point_in_linear_range(
+            abs_row,
+            col,
+            self.start_abs_row,
+            self.start_col,
+            self.end_abs_row,
+            self.end_col,
+        )
     }
 }
 
@@ -192,31 +190,15 @@ impl SearchState {
     }
 
     pub fn step_older(&mut self) -> Option<SearchMatch> {
-        let len = self.matches.len();
-        if len == 0 {
-            self.current = None;
-            return None;
-        }
-        let next = match self.current {
-            Some(0) | None => len - 1,
-            Some(i) => i - 1,
-        };
-        self.current = Some(next);
-        self.matches.get(next).copied()
+        let next = super::verified::step_search_index(self.current, self.matches.len(), true);
+        self.current = next;
+        next.and_then(|i| self.matches.get(i).copied())
     }
 
     pub fn step_newer(&mut self) -> Option<SearchMatch> {
-        let len = self.matches.len();
-        if len == 0 {
-            self.current = None;
-            return None;
-        }
-        let next = match self.current {
-            Some(i) if i + 1 < len => i + 1,
-            _ => 0,
-        };
-        self.current = Some(next);
-        self.matches.get(next).copied()
+        let next = super::verified::step_search_index(self.current, self.matches.len(), false);
+        self.current = next;
+        next.and_then(|i| self.matches.get(i).copied())
     }
 
     pub fn current_match(&self) -> Option<SearchMatch> {

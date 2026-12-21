@@ -30,17 +30,19 @@ set -- build-essential pkg-config libxkbcommon-dev python3 python3-gi gir1.2-gtk
     dbus-user-session dbus-bin dbus-daemon xwayland qt5ct qt6ct fonts-hack fontconfig \
     xdg-utils desktop-file-utils libgtk-3-bin librsvg2-common \
     network-manager bluez udisks2 upower polkitd pkexec \
-    pulseaudio-utils brightnessctl wl-clipboard grim
+    pulseaudio-utils brightnessctl wl-clipboard grim \
+    libpipewire-0.3-dev libclang-dev \
+    xdg-desktop-portal xdg-desktop-portal-gtk
 # Do not replace an existing rustup toolchain with distribution packages.
 if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
     set -- "$@" cargo rustc
 fi
 case "$WM_CHOICE" in
-    labwc) set -- "$@" labwc ;;
-    kwin_wayland) set -- "$@" kwin-wayland breeze ;;
+    labwc) set -- "$@" labwc xdg-desktop-portal-wlr slurp ;;
+    kwin_wayland) set -- "$@" kwin-wayland breeze xdg-desktop-portal-kde ;;
     auto)
         # Keep the existing labwc option; KWin is available as the startup fallback.
-        set -- "$@" labwc kwin-wayland breeze
+        set -- "$@" labwc xdg-desktop-portal-wlr slurp kwin-wayland breeze xdg-desktop-portal-kde
         ;;
 esac
 
