@@ -2119,7 +2119,11 @@ impl PanelLayerApp {
         let stats_waker = Arc::new(OnceLock::<WakeHandle>::new());
         Self {
             toplevels: FixedSlotArena::new(),
-            tray_items: FixedSlotArena::new(),
+            tray_items: {
+                let mut items = FixedSlotArena::new();
+                Self::sync_screenshot_tray(&mut items, &plugins[..plugins_len]);
+                items
+            },
             tray_rx,
             tray_waker,
             dbus_cmd_tx,
@@ -2481,12 +2485,34 @@ impl PanelLayerApp {
         quick_settings::QuickSettings::request(anchor, self.bubble_gravity())
     }
 
+    fn sync_screenshot_tray(items: &mut FixedSlotArena<TrayItemSlot, 16>, plugins: &[PanelPlugin]) {
+        let existing = items
+            .iter()
+            .find(|(_, item)| item.item_id.as_str() == "rx-shot")
+            .map(|(slot, _)| slot);
+        let enabled =
+            plugins.contains(&PanelPlugin::Tray) && plugins.contains(&PanelPlugin::Screenshot);
+        if enabled && existing.is_none() {
+            let _ = items.insert(TrayItemSlot {
+                service: InlineStr::from_str_truncate("rx-shot"),
+                item_id: InlineStr::from_str_truncate("rx-shot"),
+                title: InlineStr::from_str_truncate("Recortes"),
+                icon_name: InlineStr::new(),
+                menu_path: InlineStr::new(),
+            });
+        } else if !enabled {
+            if let Some(slot) = existing {
+                let _ = items.remove(slot);
+            }
+        }
+    }
+
     fn set_tray_hidden(&mut self, slot: SlotId, hidden: bool) {
         let Some(item) = self.tray_items.get(slot) else {
             return;
         };
         let id = item.item_id;
-        if id.is_empty() || matches!(id.as_str(), "rx-audio" | "rx-net" | "rx-power") {
+        if id.is_empty() || matches!(id.as_str(), "rx-audio" | "rx-net") {
             return;
         }
         if settings::toggle_list(
@@ -3076,7 +3102,7 @@ impl PanelLayerApp {
             }
 
             PanelPlugin::Screenshot
-                if self.plugins[..self.plugins_len].contains(&PanelPlugin::KbIndicator) => {}
+                if self.plugins[..self.plugins_len].contains(&PanelPlugin::Tray) => {}
             PanelPlugin::DirectoryMenu
             | PanelPlugin::DesktopFiles
             | PanelPlugin::Address
@@ -3408,15 +3434,13 @@ impl PanelLayerApp {
                 ) {
                     status_slots.push((AppButton::Status(PanelPlugin::Tray, MAX_PLUGINS + 1), r));
                 }
-                // Keep the native power indicator beside Ethernet, outside quick settings.
-                if let Some((slot, _)) = self
-                    .tray_items
+                if let Some(index) = self.plugins[..self.plugins_len]
                     .iter()
-                    .find(|(_, item)| item.item_id.as_str() == "rx-power")
+                    .position(|plugin| *plugin == PanelPlugin::KbIndicator)
                 {
                     if let Some(r) = Self::alloc_plugin_rect(
                         from_end,
-                        28.0,
+                        if is_vertical { 26.0 } else { 40.0 },
                         start_cur,
                         end_cur,
                         min_bound,
@@ -3425,7 +3449,7 @@ impl PanelLayerApp {
                         item_w,
                         item_h,
                     ) {
-                        status_slots.push((AppButton::Tray(plugin_index, slot), r));
+                        status_slots.push((AppButton::Status(PanelPlugin::KbIndicator, index), r));
                     }
                 }
                 if let Some(r) = Self::alloc_plugin_rect(
@@ -3445,7 +3469,7 @@ impl PanelLayerApp {
                     .tray_items
                     .iter()
                     .filter(|(_, item)| {
-                        !matches!(item.item_id.as_str(), "rx-audio" | "rx-net" | "rx-power")
+                        !matches!(item.item_id.as_str(), "rx-audio" | "rx-net")
                             && !settings::tray_icon_hidden(
                                 self.panel_hidden_tray_icons.as_str(),
                                 item.item_id.as_str(),
@@ -3558,10 +3582,10 @@ impl PanelLayerApp {
                 status_slots.push((AppButton::Status(plugin, plugin_index), r));
             }
             PanelPlugin::KbIndicator => {
-                let mut sz = if is_vertical { 26.0 } else { 40.0 };
-                if self.plugins[..self.plugins_len].contains(&PanelPlugin::Screenshot) {
-                    sz += SCREENSHOT_BUTTON_SPAN;
+                if self.plugins[..self.plugins_len].contains(&PanelPlugin::Tray) {
+                    return;
                 }
+                let sz = if is_vertical { 26.0 } else { 40.0 };
                 let Some(r) = Self::alloc_plugin_rect(
                     from_end,
                     sz,
@@ -3789,6 +3813,10 @@ impl PanelLayerApp {
                 let Some(tray) = self.tray_items.get(slot).copied() else {
                     return;
                 };
+                if tray.item_id.as_str() == "rx-shot" {
+                    self.draw_screenshot_button(canvas, input, theme, r, frame_hover);
+                    return;
+                }
                 let chip_r = r;
                 let is_audio =
                     tray.item_id.as_str() == "rx-audio" || tray.title.as_str().starts_with("Vol");
@@ -4159,21 +4187,6 @@ impl PanelLayerApp {
                 self.draw_screenshot_button(canvas, input, theme, r, frame_hover);
             }
             AppButton::Status(PanelPlugin::KbIndicator, _) => {
-                let mut r = r;
-                if self.plugins[..self.plugins_len].contains(&PanelPlugin::Screenshot) {
-                    let vertical = matches!(self.panel_position.as_str(), "left" | "right");
-                    let mut shot_rect = r;
-                    if vertical {
-                        shot_rect.h = SCREENSHOT_BUTTON_SPAN;
-                        r.y += SCREENSHOT_BUTTON_SPAN;
-                        r.h -= SCREENSHOT_BUTTON_SPAN;
-                    } else {
-                        shot_rect.w = SCREENSHOT_BUTTON_SPAN;
-                        r.x += SCREENSHOT_BUTTON_SPAN;
-                        r.w -= SCREENSHOT_BUTTON_SPAN;
-                    }
-                    self.draw_screenshot_button(canvas, input, theme, shot_rect, frame_hover);
-                }
                 let hovered = r.contains(input.pointer_pos.0, input.pointer_pos.1);
                 if hovered {
                     canvas.fill_rounded_rect(
@@ -4527,6 +4540,7 @@ impl LayerAppHandler for PanelLayerApp {
         }
         self.plugins = plugins;
         self.plugins_len = plugins_len;
+        Self::sync_screenshot_tray(&mut self.tray_items, &plugins[..plugins_len]);
         let (ql, ql_len) = parse_quicklaunch(cfg.quicklaunch.as_str());
         if self.quicklaunch[..self.quicklaunch_len] != ql[..ql_len] {
             self.app_order.fill(None);
@@ -4564,6 +4578,12 @@ impl LayerAppHandler for PanelLayerApp {
 
     fn take_popup_command(&mut self) -> Option<PopupCommand> {
         self.pending_popup.take()
+    }
+
+    fn on_popup_geometry(&mut self, bounds: UiRect) {
+        if matches!(self.popup_state, PanelPopupState::HiddenTray) {
+            self.tray.configure_popup(bounds);
+        }
     }
 
     fn on_popup_closed(&mut self) {
@@ -4615,7 +4635,7 @@ impl LayerAppHandler for PanelLayerApp {
                 let mut slots = ArenaVec::new_in(bump);
                 let mut visible = 0;
                 for (slot, item) in self.tray_items.iter() {
-                    if matches!(item.item_id.as_str(), "rx-audio" | "rx-net" | "rx-power") {
+                    if matches!(item.item_id.as_str(), "rx-audio" | "rx-net") {
                         continue;
                     }
                     let hidden = settings::tray_icon_hidden(
@@ -8513,6 +8533,79 @@ mod tests {
         input.key_escape = true;
         assert!(arena.scope(|b| app.popup_frame(&mut popup, &mut text, &input, &theme, b)));
         assert!(matches!(app.popup_state, PanelPopupState::WidgetBoard));
+    }
+
+    #[test]
+    fn power_and_screenshot_hide_left_of_fixed_keyboard_and_network() {
+        let (_tx, rx) = mpsc::channel();
+        let mut app = PanelLayerApp::new(rx);
+        let cfg = ArenaConfig {
+            panel_plugins: InlineStr::from_str_truncate(
+                "mainmenu,taskbar,tray,kbindicator,screenshot,clock",
+            ),
+            ..ArenaConfig::default()
+        };
+        app.on_config_reload(&cfg);
+        let power = app
+            .tray_items
+            .insert(TrayItemSlot {
+                service: InlineStr::from_str_truncate("rx-power"),
+                item_id: InlineStr::from_str_truncate("rx-power"),
+                title: InlineStr::from_str_truncate("Bat: 80%"),
+                icon_name: InlineStr::new(),
+                menu_path: InlineStr::new(),
+            })
+            .unwrap();
+        let shot = app
+            .tray_items
+            .iter()
+            .find(|(_, item)| item.item_id.as_str() == "rx-shot")
+            .unwrap()
+            .0;
+        let mut arena = CycleArena::new();
+        let mut canvas = SurfaceCanvas::new(1280, PANEL_HEIGHT).unwrap();
+        let mut text = TextEngine::new();
+        let theme = Theme::lxqt_dark();
+        let input = InputState::new();
+        let mut render = |app: &mut PanelLayerApp| {
+            arena.scope(|bump| app.frame(&mut canvas, &mut text, &input, &theme, bump));
+        };
+        let position = |app: &PanelLayerApp, key: AppButtonKey| {
+            app.app_positions
+                .iter()
+                .flatten()
+                .find(|(candidate, _)| key.matches(*candidate))
+                .map(|(_, x)| *x)
+        };
+        render(&mut app);
+        let arrow = position(&app, AppButtonKey::Status(MAX_PLUGINS)).unwrap();
+        let keyboard = position(&app, AppButtonKey::Status(3)).unwrap();
+        let network = position(&app, AppButtonKey::Status(MAX_PLUGINS + 1)).unwrap();
+        for slot in [power, shot] {
+            assert!(position(&app, AppButtonKey::Tray(2, slot)).unwrap() < arrow);
+            app.set_tray_hidden(slot, true);
+        }
+        assert!(arrow < keyboard && keyboard < network);
+        render(&mut app);
+        for slot in [power, shot] {
+            assert!(position(&app, AppButtonKey::Tray(2, slot)).is_none());
+        }
+        assert_eq!(position(&app, AppButtonKey::Status(3)), Some(keyboard));
+        app.on_config_reload(&cfg);
+        assert_eq!(
+            app.tray_items
+                .iter()
+                .filter(|(_, item)| item.item_id.as_str() == "rx-shot")
+                .count(),
+            1
+        );
+        for slot in [power, shot] {
+            app.set_tray_hidden(slot, false);
+        }
+        render(&mut app);
+        for slot in [power, shot] {
+            assert!(position(&app, AppButtonKey::Tray(2, slot)).unwrap() < arrow);
+        }
     }
 
     #[test]

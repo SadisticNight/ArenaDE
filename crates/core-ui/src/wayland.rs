@@ -1258,6 +1258,9 @@ pub trait LayerAppHandler {
         false
     }
 
+    /// Actual popup bounds in parent surface coordinates, after compositor constraints.
+    fn on_popup_geometry(&mut self, _bounds: UiRect) {}
+
     /// Invoked when the compositor dismisses the `xdg_popup` (e.g. click outside or Escape).
     fn on_popup_closed(&mut self) {}
 
@@ -5754,6 +5757,12 @@ impl<A: LayerAppHandler + 'static> PopupHandler for LayerRunner<A> {
                     active.canvas.resize(w, h);
                     active.shm_buf.invalidate();
                 }
+                self.app.on_popup_geometry(UiRect::new(
+                    config.position.0 as f32,
+                    config.position.1 as f32,
+                    w as f32,
+                    h as f32,
+                ));
                 active.configured = true;
                 active.needs_redraw = true;
                 self.render_popup();

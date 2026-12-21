@@ -29,6 +29,7 @@ pub(super) struct Outcome {
 pub(super) struct Interaction {
     drag: Option<Drag>,
     popup: Option<PopupRequest>,
+    popup_geometry: Option<UiRect>,
     arrow: Option<UiRect>,
     bar: UiRect,
 }
@@ -38,6 +39,7 @@ impl Interaction {
         Self {
             drag: None,
             popup: None,
+            popup_geometry: None,
             arrow: None,
             bar: UiRect::new(0.0, 0.0, 1280.0, 48.0),
         }
@@ -54,6 +56,15 @@ impl Interaction {
     }
     pub fn open(&mut self, request: PopupRequest) {
         self.popup = Some(request);
+        self.popup_geometry = None;
+    }
+    pub fn configure_popup(&mut self, bounds: UiRect) {
+        if self.popup.is_some() {
+            self.popup_geometry = Some(bounds);
+        }
+    }
+    fn bounds(&self, request: PopupRequest) -> UiRect {
+        self.popup_geometry.unwrap_or_else(|| popup_bounds(request))
     }
     #[cfg(test)]
     pub fn popup(&self) -> Option<PopupRequest> {
@@ -62,6 +73,7 @@ impl Interaction {
     pub fn cancel(&mut self) {
         self.drag = None;
         self.popup = None;
+        self.popup_geometry = None;
     }
     pub fn is_dragging(&self) -> bool {
         self.drag.is_some_and(|d| d.active)
@@ -78,7 +90,7 @@ impl Interaction {
         match surface {
             Surface::Bar => Some(point),
             Surface::Popup => self.popup.map(|p| {
-                let r = popup_bounds(p);
+                let r = self.bounds(p);
                 (r.x + point.0, r.y + point.1)
             }),
         }
@@ -107,7 +119,7 @@ impl Interaction {
         match surface {
             Surface::Bar => Some((drag.slot, drag.point)),
             Surface::Popup => self.popup.map(|p| {
-                let r = popup_bounds(p);
+                let r = self.bounds(p);
                 (drag.slot, (drag.point.0 - r.x, drag.point.1 - r.y))
             }),
         }
@@ -148,7 +160,7 @@ impl Interaction {
                 if self.arrow.is_some_and(|r| r.contains(p.0, p.1))
                     || self
                         .popup
-                        .is_some_and(|r| popup_bounds(r).contains(p.0, p.1)) =>
+                        .is_some_and(|r| self.bounds(r).contains(p.0, p.1)) =>
             {
                 Some((drag.slot, true))
             }
@@ -158,7 +170,7 @@ impl Interaction {
         // Releasing inside overflow keeps it open for further icon moves.
         let inside_popup = point.is_some_and(|p| {
             self.popup
-                .is_some_and(|request| popup_bounds(request).contains(p.0, p.1))
+                .is_some_and(|request| self.bounds(request).contains(p.0, p.1))
         });
         let close = !inside_popup && self.popup.take().is_some();
         Outcome {
@@ -178,5 +190,48 @@ pub(super) fn popup_bounds(request: PopupRequest) -> UiRect {
         PopupGravity::Left => UiRect::new(r.x - w, r.y + (r.h - h) * 0.5, w, h),
         PopupGravity::Right => UiRect::new(r.x + r.w, r.y + (r.h - h) * 0.5, w, h),
         _ => UiRect::new(r.x + (r.w - w) * 0.5, r.y - h, w, h),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_arena::FixedSlotArena;
+
+    #[test]
+    fn restore_uses_compositor_position_after_popup_is_slid_or_flipped() {
+        // The requested popup is above the bar, but the compositor can slide
+        // it horizontally or flip it below the bar on a top panel.
+        for bounds in [
+            UiRect::new(1088.0, -272.0, 192.0, 264.0),
+            UiRect::new(1088.0, 56.0, 192.0, 264.0),
+        ] {
+            let mut slots = FixedSlotArena::<(), 1>::new();
+            let slot = slots.insert(()).unwrap();
+            let mut tray = Interaction::new();
+            tray.geometry(1280.0, 48.0, None);
+            tray.open(PopupRequest {
+                anchor_rect: UiRect::new(1240.0, -8.0, 28.0, 40.0),
+                width: 192,
+                height: 264,
+                gravity: PopupGravity::Top,
+                grab: true,
+            });
+            tray.configure_popup(bounds);
+            tray.begin(Surface::Popup, slot, (20.0, 20.0));
+            let outcome = tray.update(
+                Surface::Popup,
+                &InputState {
+                    pointer_just_released: true,
+                    primary_release_pos: Some((30.0, 24.0 - bounds.y)),
+                    pointer_pos: (f32::NAN, f32::NAN),
+                    pointer_left: true,
+                    ..InputState::new()
+                },
+            );
+            assert_eq!(outcome.visibility, Some((slot, false)));
+            assert!(outcome.close);
+            assert!(outcome.suppress_click);
+        }
     }
 }
