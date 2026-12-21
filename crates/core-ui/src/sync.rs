@@ -567,6 +567,9 @@ mod tests {
         .unwrap();
 
         let cfg = ArenaConfig {
+            // This fixture checks the 14 logical px -> 10.5 pt conversion,
+            // independently of the selected theme preset's font size.
+            theme: crate::Theme { font_size: 14.0, ..ArenaConfig::default().theme },
             icon_theme: core_arena::InlineStr::from_str_truncate("Fekete"),
             cursor_theme: core_arena::InlineStr::from_str_truncate("Oxygen_Black"),
             cursor_size: 24,

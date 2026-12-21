@@ -9,6 +9,8 @@ USER_ONLY=0
 WM_CHOICE=""
 INSTALL_DEPS=0
 REPAIR_APPEARANCE=0
+RUNTIME_CHOICE=private
+RUNTIME_ARCHIVE=""
 usage() {
     cat <<'HELP'
 Uso: ./scripts/install.sh [opciones]
@@ -16,6 +18,9 @@ Uso: ./scripts/install.sh [opciones]
   --repair-appearance  Aplica el logo, los iconos del panel y las decoraciones de ArenaDE.
   --user-only          Instala solo para el usuario; no registra la sesión de login.
   --no-build           Reutiliza target/release/arenade; falla si no existe.
+  --runtime=private    Compila/activa labwc 0.20.3 + wlroots 0.20.2 privados (predeterminado).
+  --runtime=system     Usa el compositor del sistema, sin compilar el runtime privado.
+  --runtime-archive=RUTA Importa un runtime privado local para la misma distribución/arquitectura.
   --wm=labwc           Selecciona labwc, también en una configuración existente.
   --wm=kwin_wayland    Selecciona KWin, también en una configuración existente.
   -h, --help           Muestra esta ayuda.
@@ -26,6 +31,9 @@ HELP
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --no-build) NO_BUILD=1 ;;
+        --runtime=private) RUNTIME_CHOICE=private ;;
+        --runtime=system) RUNTIME_CHOICE=system ;;
+        --runtime-archive=*) RUNTIME_ARCHIVE="${1#--runtime-archive=}"; RUNTIME_CHOICE=private ;;
         --install-deps) INSTALL_DEPS=1 ;;
         --repair-appearance) REPAIR_APPEARANCE=1 ;;
         -h|--help) usage; exit 0 ;;
@@ -53,6 +61,9 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 if [ "$INSTALL_DEPS" -eq 1 ]; then
     "$ROOT_DIR/scripts/install-deps.sh" "${WM_CHOICE:-auto}"
+    if [ "$RUNTIME_CHOICE" = private ] && [ "$WM_CHOICE" != kwin_wayland ] && [ -z "$RUNTIME_ARCHIVE" ]; then
+        "$ROOT_DIR/scripts/install-runtime-deps.sh"
+    fi
 fi
 for tool in python3; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -68,6 +79,18 @@ run_limited() {
     systemd-run --user --scope --quiet -p CPUQuota=50% -p CPUWeight=1 \
         nice -n 19 env CARGO_BUILD_JOBS=1 CMAKE_BUILD_PARALLEL_LEVEL=1 "$@"
 }
+prepare_runtime() {
+    if [ -n "$RUNTIME_ARCHIVE" ]; then
+        "$ROOT_DIR/scripts/build-labwc-runtime.sh" --import-archive "$RUNTIME_ARCHIVE" "$@"
+    else
+        "$ROOT_DIR/scripts/build-labwc-runtime.sh" "$@"
+    fi
+}
+# Prepare and validate the compositor before changing the installed shell.
+# This uses its own immutable prefix and never replaces a host library.
+if [ "$RUNTIME_CHOICE" = private ] && [ "$WM_CHOICE" != kwin_wayland ]; then
+    prepare_runtime --prepare-only
+fi
 if [ "$NO_BUILD" -eq 0 ]; then
     for tool in cargo rustc cc pkg-config systemd-run; do
         if ! command -v "$tool" >/dev/null 2>&1; then
@@ -111,6 +134,14 @@ if ! "$STAGED_BIN_DIR/rx-clip" --self-test >/dev/null; then
     echo "Si el artefacto está dañado, ejecuta cargo clean -p arenade --release y vuelve a instalar sin --no-build." >&2
     exit 1
 fi
+
+# Select the already validated compositor only after the staged shell self-test passed.
+if [ "$RUNTIME_CHOICE" = private ] && [ "$WM_CHOICE" != kwin_wayland ]; then
+    prepare_runtime
+fi
+RUNTIME_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/arenade/runtime"
+mkdir -p "$RUNTIME_DIR"
+printf '%s\n' "$RUNTIME_CHOICE" > "$RUNTIME_DIR/mode"
 
 # Back up existing appearance/configuration before the sync or an explicit --wm update.
 CONFIG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -213,6 +244,9 @@ if [ ! -e "$CONFIG_FILE" ]; then
     mkdir -p "$(dirname "$CONFIG_FILE")"
     DEFAULT_WP="$WALLPAPER_DIR/Arena0.png"
     AUTO_WM="$WM_CHOICE"
+    if [ -z "$AUTO_WM" ] && [ "$RUNTIME_CHOICE" = private ]; then
+        AUTO_WM=labwc
+    fi
     if [ -z "$AUTO_WM" ] && command -v labwc >/dev/null 2>&1 && command -v kwin_wayland >/dev/null 2>&1; then
         LABWC_VER="$(labwc --version 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i ~ /^[0-9]+\.[0-9]+/) {print $i; exit}}')"
         LABWC_MAJ="$(printf '%s' "$LABWC_VER" | cut -d. -f1 | tr -cd '0-9')"
@@ -478,6 +512,19 @@ for root in roots:
             continue
         seen.add(source.name)
         text = source.read_text()
+        if canonical == "chatgpt":
+            # Set the main-section class while preserving Exec and desktop actions.
+            entry = False
+            updated = []
+            for line in text.splitlines():
+                if line.strip().startswith("["):
+                    entry = line.strip() == "[Desktop Entry]"
+                    updated.append(line)
+                    if entry:
+                        updated.append("StartupWMClass=Chatgpt")
+                elif not (entry and re.match(r"^StartupWMClass\s*=", line)):
+                    updated.append(line)
+            text = "\n".join(updated) + "\n"
         section = ""
         lines = []
         inserted = False
@@ -500,7 +547,7 @@ for root in roots:
             backup_dir.mkdir(parents=True, exist_ok=True)
             backup_file = backup_dir / source.name
             if not backup_file.exists():
-                backup_file.write_text(text)
+                backup_file.write_text(source.read_text())
         target.write_text("\n".join(lines) + "\n")
 PYICONS
 # Apply the host-side VirtualBox clipboard workaround, including desktop actions.

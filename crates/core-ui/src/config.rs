@@ -2484,7 +2484,12 @@ autostart = [\"nm-applet\", \"kitty\"]
         assert_eq!(cfg.autostart_slice()[0].as_str(), "kitty --title notes");
 
         let default_reparsed = ArenaConfig::parse_toml(ArenaConfig::default_toml());
-        assert_eq!(default_reparsed, ArenaConfig::default());
+        // The checked-in template explicitly selects 14 px; the theme preset has
+        // independent typography defaults. Test the template without changing either.
+        let mut template_expected = ArenaConfig::default();
+        template_expected.theme.font_size = 14.0;
+        template_expected.theme.line_height = ArenaConfig::compute_line_height(14.0);
+        assert_eq!(default_reparsed, template_expected);
     }
 
     #[test]

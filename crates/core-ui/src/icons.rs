@@ -329,10 +329,19 @@ fn strip_ascii_suffix<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
 
 /// Normalizes an application identifier or launcher stem without heap allocation.
 ///
-/// Strips trailing `.desktop` and `-app` suffixes (case-insensitively).
+/// Strips Chromium profile ` (...)`, `.desktop`, and `-app` suffixes.
+/// Launcher suffixes are matched case-insensitively; absolute icon paths stay intact.
 #[must_use]
 pub fn normalize_app_id(raw: &str) -> &str {
     let trimmed = raw.trim();
+    let trimmed = if !Path::new(trimmed).is_absolute() && trimmed.ends_with(')') {
+        trimmed
+            .split_once(" (")
+            .filter(|(prefix, _)| !prefix.is_empty())
+            .map_or(trimmed, |(prefix, _)| prefix)
+    } else {
+        trimmed
+    };
     let without_desktop = strip_ascii_suffix(trimmed, ".desktop").unwrap_or(trimmed);
     if let Some(prefix) = strip_ascii_suffix(without_desktop, "-app") {
         if !prefix.is_empty() {
@@ -2858,6 +2867,11 @@ mod tests {
             ("com.google.antigravity", "antigravity.png"),
             ("com.openai.chatgpt", "chatgpt.png"),
             ("Chatgpt", "chatgpt.png"),
+            ("chatgpt (/home/luis/.config/Codex)", "chatgpt.png"),
+            (
+                "chatgpt-app.desktop (/home/luis/.config/Codex)",
+                "chatgpt.png",
+            ),
             ("openai-codex-electron", "chatgpt.png"),
             ("org.example.mytool-app.desktop", "mytool.png"),
         ] {

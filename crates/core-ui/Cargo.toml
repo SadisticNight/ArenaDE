@@ -10,6 +10,7 @@ core-material.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
 wayland-backend.workspace = true
+wayland-scanner = "0.31.11"
 calloop-wayland-source.workspace = true
 wayland-protocols.workspace = true
 wayland-protocols-wlr.workspace = true

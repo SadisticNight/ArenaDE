@@ -116,8 +116,28 @@ start_kwin() {
     exec kwin_wayland --xwayland --no-lockscreen --exit-with-session "$HOME/.local/bin/rx-session"
 }
 
+# Select the ArenaDE compositor without adding private libraries to application environments.
+LABWC_BIN=""
+PRIVATE_LABWC="${XDG_DATA_HOME:-$HOME/.local/share}/arenade/runtime/current/bin/labwc"
+RUNTIME_MODE="${ARENADE_LABWC_RUNTIME:-}"
+if [ -z "$RUNTIME_MODE" ] && [ -r "${XDG_DATA_HOME:-$HOME/.local/share}/arenade/runtime/mode" ]; then
+    RUNTIME_MODE="$(cat "${XDG_DATA_HOME:-$HOME/.local/share}/arenade/runtime/mode")"
+fi
+case "${RUNTIME_MODE:-auto}" in
+    auto|private)
+        if [ -x "$PRIVATE_LABWC" ]; then LABWC_BIN="$PRIVATE_LABWC"; fi
+        if [ "${RUNTIME_MODE:-auto}" = private ] && [ -z "$LABWC_BIN" ]; then
+            echo "ArenaDE error: falta el runtime privado; ejecuta scripts/build-labwc-runtime.sh." >&2
+            exit 1
+        fi
+        ;;
+    system) ;;
+    *) echo "ArenaDE error: ARENADE_LABWC_RUNTIME debe ser auto, private o system." >&2; exit 1 ;;
+esac
+if [ -z "$LABWC_BIN" ]; then LABWC_BIN="$(command -v labwc || true)"; fi
+
 labwc_version() {
-    labwc --version 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i ~ /^[0-9]+\.[0-9]+/) {print $i; exit}}'
+    "$LABWC_BIN" --version 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i ~ /^[0-9]+\.[0-9]+/) {print $i; exit}}'
 }
 
 labwc_is_supported() {
@@ -149,7 +169,10 @@ start_labwc() {
     if [ -d /sys/module/vmwgfx ]; then
         export WLR_RENDERER="${WLR_RENDERER:-pixman}"
     fi
-    exec labwc -S "$HOME/.local/bin/rx-session"
+    if [ "$LABWC_BIN" = "$PRIVATE_LABWC" ]; then
+        export ARENADE_LABWC_LOCALEDIR="${PRIVATE_LABWC%/bin/labwc}/share/locale"
+    fi
+    exec "$LABWC_BIN" -S "$HOME/.local/bin/rx-session"
 }
 
 start_cosmic() {
@@ -162,7 +185,7 @@ start_cosmic() {
 
 case "${ARENADE_WM:-}" in
     labwc)
-        if command -v labwc >/dev/null 2>&1; then
+        if [ -n "$LABWC_BIN" ]; then
             start_labwc
         fi
         ;;
@@ -191,6 +214,10 @@ case "${ARENADE_WM:-}" in
         ;;
 esac
 
+if [ "$LABWC_BIN" = "$PRIVATE_LABWC" ]; then
+    start_labwc
+fi
+
 if [ ! -d /sys/module/vmwgfx ]; then
     # The maximize-button menu runs inside KWin and must be visible at compositor startup.
     SNAP_PLUGIN_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/arenade/qt-plugins"
@@ -202,7 +229,7 @@ if [ ! -d /sys/module/vmwgfx ]; then
     fi
 fi
 
-if command -v labwc >/dev/null 2>&1; then
+if [ -n "$LABWC_BIN" ]; then
     if labwc_is_supported; then
         start_labwc
     fi

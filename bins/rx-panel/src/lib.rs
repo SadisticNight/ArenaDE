@@ -239,7 +239,21 @@ fn resolve_app_icon_in_dirs(app_id: &str, dirs: &[std::path::PathBuf]) -> IconRe
     IconRef::from_str_truncate(alias.unwrap_or(norm))
 }
 
+fn virtualbox_title_name(title: &str) -> Option<&str> {
+    [
+        " - Oracle VM VirtualBox",
+        " - Oracle VirtualBox",
+        " - VirtualBoxVM",
+        " - VirtualBox",
+    ]
+    .into_iter()
+    .find_map(|suffix| title.strip_suffix(suffix))
+    .map(str::trim)
+    .filter(|name| !name.is_empty())
+}
+
 fn extract_vm_name(title: &str) -> &str {
+    let title = virtualbox_title_name(title).unwrap_or(title);
     title
         .split_once(" [")
         .map(|(name, _)| name)
@@ -274,6 +288,9 @@ fn resolve_vm_icon(vm_name: &str) -> IconRef {
 }
 
 fn vbox_config_dir() -> Option<std::path::PathBuf> {
+    if let Some(dir) = std::env::var_os("VBOX_USER_HOME").filter(|dir| !dir.is_empty()) {
+        return Some(std::path::PathBuf::from(dir));
+    }
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())
         .map(std::path::PathBuf::from)
@@ -562,42 +579,19 @@ fn draw_running_task(
     );
 }
 
-fn preview_target(
-    toplevels: &FixedSlotArena<ToplevelSlot, 32>,
-    win: &ToplevelSlot,
-) -> previews::Target {
-    // WLR IDs are assigned in announcement order. Slot reuse must not
-    // reorder equally titled windows relative to the capture protocol.
-    let sequence = |w: &ToplevelSlot| {
-        w.id.as_str()
-            .strip_prefix("wlr-")
-            .and_then(|id| id.parse::<u32>().ok())
-    };
-    let ordinal = if let Some(order) = sequence(win) {
-        toplevels
-            .iter()
-            .filter(|(_, other)| {
-                other.app_id == win.app_id
-                    && other.title == win.title
-                    && sequence(other).is_some_and(|seq| seq < order)
-            })
-            .count()
-    } else {
-        0
-    };
+fn preview_target(win: &ToplevelSlot) -> previews::Target {
     previews::Target {
         id: win.id,
         uuid: win.capture_handle,
-        app: win.app_id,
-        title: win.title,
-        ordinal,
     }
 }
 
-// Only console identities bypass grouping; manager windows keep the normal policy.
-// Shared/ambiguous IDs stay grouped unless there is a known console title marker.
+// Console titles identify XWayland windows even when the compositor reports
+// a shared, empty, or distribution-specific application ID. Manager titles do
+// not have a guest-name suffix and keep the normal grouping policy.
 fn separate_vm_task(app_id: &str, title: &str) -> bool {
-    let app_id = app_id.strip_suffix(".desktop").unwrap_or(app_id);
+    let app_id = normalize_app_id(app_id);
+    let leaf = normalized_app_leaf(app_id);
     [
         "VirtualBoxVM",
         "VirtualBox Machine",
@@ -611,16 +605,11 @@ fn separate_vm_task(app_id: &str, title: &str) -> bool {
         "qemu",
     ]
     .iter()
-    .any(|id| app_id.eq_ignore_ascii_case(id))
+    .any(|id| app_id.eq_ignore_ascii_case(id) || leaf.eq_ignore_ascii_case(id))
         || app_id
             .get(..12)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("qemu-system-"))
-        || (["VirtualBox", "org.virtualbox.VirtualBox"]
-            .iter()
-            .any(|id| app_id.eq_ignore_ascii_case(id))
-            && title.contains('[')
-            && title.contains("] - ")
-            && (title.ends_with("VirtualBox") || title.ends_with("VirtualBoxVM")))
+        || virtualbox_title_name(title).is_some()
 }
 
 #[derive(Clone, Copy)]
@@ -2737,10 +2726,14 @@ impl PanelLayerApp {
     }
 
     fn prime_active_preview(&mut self) {
-        if let Some((_, win)) = self.toplevels.iter().find(|(_, win)| {
-            matches!(self.popup_state, PanelPopupState::None) && win.active && !win.minimized
-        }) {
-            self.previews.prime(preview_target(&self.toplevels, win));
+        if let Some((_, win)) = self
+            .toplevels
+            .iter()
+            .find(|(_, win)| win.active && !win.minimized)
+        {
+            self.previews.prime(preview_target(win));
+        } else {
+            self.previews.pause_background();
         }
     }
 
@@ -4785,7 +4778,7 @@ impl LayerAppHandler for PanelLayerApp {
                     .take(*limit)
                     .enumerate()
                 {
-                    targets[idx] = preview_target(&self.toplevels, win);
+                    targets[idx] = preview_target(win);
                     len += 1;
                 }
                 self.previews.request(targets, len);
@@ -4912,7 +4905,7 @@ impl LayerAppHandler for PanelLayerApp {
                 let shown = count.saturating_sub(*page * page_size).min(page_size);
                 let mut targets = [previews::Target::default(); previews::MAX_VISIBLE];
                 for (idx, (_, win)) in windows().enumerate() {
-                    targets[idx] = preview_target(&self.toplevels, win);
+                    targets[idx] = preview_target(win);
                 }
                 self.previews.request(targets, shown);
 
@@ -6027,6 +6020,7 @@ impl LayerAppHandler for PanelLayerApp {
         if let Some((_, win)) = self.toplevels.iter_mut().find(|(_, w)| w.id.as_str() == id) {
             win.capture_handle = InlineStr::from_str_truncate(handle);
         }
+        self.prime_active_preview();
     }
 
     fn on_toplevel_desktop_ids(
@@ -8625,7 +8619,7 @@ mod tests {
         input.pointer_pos = (arrow + 14.0, 24.0);
         render(&mut app, &input);
         assert!(matches!(app.popup_state, PanelPopupState::HiddenTray));
-        let mut popup = SurfaceCanvas::new(192, 228).unwrap();
+        let mut popup = SurfaceCanvas::new(192, 264).unwrap();
         let mut arena = CycleArena::new();
         let mut text = TextEngine::new();
         let empty = InputState::new();
@@ -8704,7 +8698,7 @@ mod tests {
                 render(&mut app, &input);
                 assert!(app.tray.popup().is_some());
                 assert!(app.tray.is_dragging());
-                let mut popup = SurfaceCanvas::new(192, 228).unwrap();
+                let mut popup = SurfaceCanvas::new(192, 264).unwrap();
                 let mut popup_arena = CycleArena::new();
                 let mut popup_text = TextEngine::new();
                 let release = InputState {
@@ -8750,7 +8744,7 @@ mod tests {
                 app.popup_state = PanelPopupState::HiddenTray;
                 app.tray
                     .open(app.hidden_tray_request(UiRect::new(900.0, 4.0, 28.0, 40.0), true));
-                let mut popup = SurfaceCanvas::new(192, 228).unwrap();
+                let mut popup = SurfaceCanvas::new(192, 264).unwrap();
                 let mut text = TextEngine::new();
                 let theme = Theme::lxqt_dark();
                 let mut arena = CycleArena::new();
@@ -8762,7 +8756,7 @@ mod tests {
                 };
                 assert!(arena.scope(|b| app.popup_frame(&mut popup, &mut text, &input, &theme, b)));
                 input.pointer_just_pressed = false;
-                input.pointer_pos = (30.0, 240.0);
+                input.pointer_pos = (30.0, 296.0);
                 assert!(arena.scope(|b| app.popup_frame(&mut popup, &mut text, &input, &theme, b)));
                 let baseline = arena.allocated_bytes();
                 for _ in 0..100 {
@@ -8823,10 +8817,10 @@ mod tests {
             pointer_just_pressed: true,
             primary_press_pos: Some((20.0, 20.0)),
             pointer_just_released: true,
-            primary_release_pos: Some((30.0, 240.0)),
+            primary_release_pos: Some((30.0, 296.0)),
             ..InputState::new()
         };
-        let mut canvas = SurfaceCanvas::new(192, 228).unwrap();
+        let mut canvas = SurfaceCanvas::new(192, 264).unwrap();
         let mut text = TextEngine::new();
         let mut arena = CycleArena::new();
         assert!(!arena.scope(|b| app.popup_frame(
@@ -9458,7 +9452,7 @@ mod tests {
             let pin = QuickLaunchEntry {
                 desktop_source: InlineStr::new(),
                 desktop_id: InlineStr::new(),
-                startup_wm_class: InlineStr::new(),
+                startup_wm_class: InlineStr::from_str_truncate(app_id),
                 label: InlineStr::from_str_truncate("Manager"),
                 cmd: InlineStr::from_str_truncate(app_id),
                 icon: InlineStr::from_str_truncate("computer"),
@@ -9708,6 +9702,112 @@ mod tests {
             "<?xml version=\"1.0\"?>\n<VirtualBox>\n  <Global>\n    <MachineRegistry>\n{entries}    </MachineRegistry>\n  </Global>\n</VirtualBox>\n"
         );
         std::fs::write(config_dir.join("VirtualBox.xml"), global_xml).unwrap();
+    }
+
+    #[test]
+    fn virtualbox_console_variants_resolve_each_guest_icon() {
+        for app_id in [
+            "",
+            "VirtualBox",
+            "virtualbox",
+            "VirtualBox Manager",
+            "org.virtualbox.VirtualBox",
+            "org.virtualbox.VirtualBoxVM.desktop",
+            "VirtualBoxVM (/home/user/.config/profile)",
+        ] {
+            for (guest, expected) in [
+                ("Debian", "vbox-debian"),
+                ("Ubuntu", "vbox-ubuntu"),
+                ("Fedora", "vbox-fedora"),
+                ("Arch", "vbox-arch"),
+                ("OpenSUSE", "vbox-opensuse"),
+                ("Windows", "vbox-windows"),
+                ("Kali", "vbox-kali"),
+            ] {
+                for suffix in [" - Oracle VirtualBox", " - Oracle VM VirtualBox"] {
+                    for state in ["", " [Running]", " [Corriendo]", " [Pausada]"] {
+                        let title = format!("{guest}{state}{suffix}");
+                        let key = task_icon_key(app_id, &title);
+                        assert!(key.is_vm, "{app_id}: {title}");
+                        assert_eq!(key.vm_name.as_str(), guest);
+                        assert_eq!(
+                            resolve_vm_icon_with_config(key.vm_name.as_str(), None).as_str(),
+                            expected
+                        );
+                    }
+                }
+            }
+        }
+        for title in [
+            "VirtualBox",
+            "Oracle VirtualBox Manager",
+            "Oracle VM VirtualBox Manager",
+        ] {
+            assert!(!separate_vm_task("VirtualBox", title));
+        }
+        assert!(separate_vm_task(
+            "org.virtualbox.VirtualBoxVM.desktop",
+            "Debian"
+        ));
+    }
+
+    #[test]
+    fn shared_virtualbox_identity_applies_guest_icons_to_panel_slots() {
+        let dir = temp_vbox_dir("shared-vbox-identity");
+        write_vbox_fixture(
+            &dir,
+            &[
+                ("Lab1", "VMs/Lab1/Lab1.vbox", "Debian_64"),
+                ("Lab2", "VMs/Lab2/Lab2.vbox", "Ubuntu_64"),
+                ("Lab3", "VMs/Lab3/Lab3.vbox", "Fedora_64"),
+            ],
+        );
+        let (_tx, rx) = mpsc::channel();
+        let mut panel = PanelLayerApp::new(rx);
+        for (id, title) in [
+            ("debian", "Lab1 - Oracle VM VirtualBox"),
+            ("ubuntu", "Lab2 [Running] - Oracle VirtualBox"),
+            ("fedora", "Lab3 [Pausada] - Oracle VirtualBox"),
+        ] {
+            panel.on_toplevel_event(ToplevelEvent::Opened {
+                id,
+                app_id: "VirtualBox Manager",
+                title,
+            });
+        }
+        panel.task_icons.resolve_current_for_test(|key| {
+            assert!(key.is_vm);
+            resolve_vm_icon_with_config(key.vm_name.as_str(), Some(&dir))
+        });
+        assert!(panel.poll_background());
+        let pin = QuickLaunchEntry {
+            desktop_id: InlineStr::from_str_truncate("virtualbox"),
+            cmd: InlineStr::from_str_truncate("VirtualBox"),
+            ..QuickLaunchEntry::default()
+        };
+        for (id, expected) in [
+            ("debian", "vbox-debian"),
+            ("ubuntu", "vbox-ubuntu"),
+            ("fedora", "vbox-fedora"),
+        ] {
+            let window = panel
+                .toplevels
+                .iter()
+                .find(|(_, w)| w.id.as_str() == id)
+                .unwrap()
+                .1;
+            assert_eq!(window.icon_name.as_str(), expected);
+            assert!(!pinned_matches(&pin, window));
+            assert_eq!(
+                panel
+                    .toplevels
+                    .iter()
+                    .filter(|(_, other)| window.app_group().matches(other))
+                    .count(),
+                1
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -9969,7 +10069,12 @@ mod tests {
                 "antigravity"
             );
         }
-        for app_id in ["com.openai.chatgpt", "openai-codex-electron"] {
+        for app_id in [
+            "com.openai.chatgpt",
+            "openai-codex-electron",
+            "chatgpt (/home/luis/.config/Codex)",
+            "chatgpt-app.desktop (/home/luis/.config/Codex)",
+        ] {
             assert_eq!(resolve_app_icon_in_dirs(app_id, &dirs).as_str(), "chatgpt");
         }
 
@@ -10012,7 +10117,12 @@ mod tests {
             assert!(pinned_matches(&antigravity_pin, &win));
             assert!(!pinned_matches(&chatgpt_pin, &win));
         }
-        for app_id in ["com.openai.chatgpt", "openai-codex-electron"] {
+        for app_id in [
+            "com.openai.chatgpt",
+            "openai-codex-electron",
+            "chatgpt (/home/luis/.config/Codex)",
+            "chatgpt-app.desktop (/home/luis/.config/Codex)",
+        ] {
             win.app_id = InlineStr::from_str_truncate(app_id);
             assert!(pinned_matches(&chatgpt_pin, &win));
             assert!(!pinned_matches(&antigravity_pin, &win));

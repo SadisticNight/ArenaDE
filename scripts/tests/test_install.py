@@ -33,6 +33,8 @@ class InstallTests(unittest.TestCase):
             target = self.repo / "scripts" / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / "scripts" / name, target)
+        self.write("scripts/build-labwc-runtime.sh", '#!/bin/sh\necho "private runtime prepared $*" >> "$MOCK_LOG"\n', executable=True)
+        self.write("scripts/install-runtime-deps.sh", '#!/bin/sh\necho "runtime deps mocked" >> "$MOCK_LOG"\n', executable=True)
         self.write("dist/gtk/arena/install.py", "# Theme copy is independent of installer control flow.\n")
         self.write("assets/icons/fluent-menu/menu.svg", "<svg/>\n")
         self.write("assets/icons/fluent-menu/LICENSE", "fixture\n")
@@ -140,6 +142,33 @@ shutil.copy2(root / 'fixture-binary', root / 'target/release/arenade')
         self.assertIn("No se registró", output)
         self.assertFalse((self.base / "system/usr/local/bin/arenade-session").exists())
         self.assertTrue((self.home / ".local/bin/rx-panel").is_file())
+
+    def test_system_runtime_choice_skips_private_builder_and_persists(self):
+        self.run_install("--no-build", "--user-only", "--runtime=system")
+        calls = (self.base / 'calls').read_text()
+        self.assertNotIn('private runtime prepared', calls)
+        self.assertEqual((self.home / '.local/share/arenade/runtime/mode').read_text(), 'system\n')
+
+    def test_new_private_install_ignores_old_host_labwc_for_compositor_selection(self):
+        self.command('labwc', '#!/bin/sh\necho "labwc 0.9.3"\n')
+        self.command('kwin_wayland', '#!/bin/sh\nexit 0\n')
+        self.run_install('--no-build', '--user-only')
+        config = (self.home / '.config/arenade/config.toml').read_text()
+        self.assertIn('window_manager = "labwc"', config)
+
+    def test_runtime_archive_is_forwarded_without_building_host_dependencies(self):
+        self.run_install("--no-build", "--user-only", "--runtime-archive=/tmp/runtime with spaces.tar.gz")
+        calls = (self.base / 'calls').read_text()
+        self.assertIn('private runtime prepared --import-archive /tmp/runtime with spaces.tar.gz --prepare-only', calls)
+        self.assertNotIn('runtime deps mocked', calls)
+
+    def test_failed_staged_shell_does_not_select_prepared_compositor(self):
+        self.env['MOCK_CLIP_SELF_TEST_FAILURE'] = '1'
+        self.run_install("--no-build", "--user-only", success=False)
+        calls = (self.base / 'calls').read_text().splitlines()
+        self.assertEqual([line for line in calls if line.startswith('private runtime prepared')],
+                         ['private runtime prepared --prepare-only'])
+        self.assertFalse((self.home / '.local/share/arenade/runtime/mode').exists())
 
     def test_full_install_registers_login_without_forcing_compositor(self):
         self.run_install("--no-build", "--wm=labwc")
@@ -261,6 +290,8 @@ shutil.copy2(root / 'fixture-binary', root / 'target/release/arenade')
             first_run[filename] = updated
             self.assertIn(f"Exec={exec_cmd}", updated)
             self.assertIn(f"Icon={canonical}", updated)
+            if canonical == "chatgpt":
+                self.assertIn("StartupWMClass=Chatgpt\n", updated)
             self.assertNotIn("/opt/vendor/old-", updated)
             backups = list((self.home / ".local/state/arenade/install-backups").glob(f"*/applications/{filename}"))
             self.assertIn(originals[filename], [p.read_text() for p in backups])
@@ -291,6 +322,8 @@ shutil.copy2(root / 'fixture-binary', root / 'target/release/arenade')
             user_copy = (applications / filename).read_text()
             self.assertIn(f"Exec={exec_cmd}", user_copy)
             self.assertIn(f"Icon={canonical}", user_copy)
+            if canonical == "chatgpt":
+                self.assertIn("StartupWMClass=Chatgpt\n", user_copy)
             self.assertEqual((system / filename).read_text(), originals[filename])
         self.assertFalse((applications / "other-unrelated.desktop").exists())
 

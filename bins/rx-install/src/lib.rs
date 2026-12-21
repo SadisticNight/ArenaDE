@@ -2,7 +2,7 @@
 
 //! Native Debian package wizard. Privileged work stays in sudo/APT.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,8 +10,9 @@ use std::sync::mpsc::{self, Receiver};
 
 use core_arena::{Bump, InlineStr};
 use core_ui::{
-    run_xdg_app, ButtonVariant, ButtonWidget, InputState, SurfaceCanvas, TextEngine,
-    TextInputWidget, Theme, UiRect, WakeHandle, XdgAppHandler, XdgWindowConfig,
+    run_xdg_app, ButtonVariant, ButtonWidget, InputState, RectWidget, ScrollbarWidget,
+    SurfaceCanvas, TextEngine, TextInputWidget, Theme, UiRect, WakeHandle, XdgAppHandler,
+    XdgWindowConfig,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -120,6 +121,29 @@ fn install(path: &Path) -> Result<ResultInfo, String> {
     })
 }
 
+// Match the desktop's existing wl-copy integration; all process and pipe I/O stays
+// in a worker. The bounded, immutable payload includes off-screen output lines.
+fn copy_output(output: &str) -> std::io::Result<()> {
+    let mut child = Command::new("wl-copy")
+        .args(["--type", "text/plain;charset=utf-8"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let written = child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("No se pudo abrir el portapapeles"))?
+        .write_all(output.as_bytes());
+    let status = child.wait()?;
+    written?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("No se pudo copiar la salida"))
+    }
+}
+
 struct Installer {
     step: Step,
     path_text: InlineStr<4096>,
@@ -130,6 +154,11 @@ struct Installer {
     checking: bool,
     receiver: Option<Receiver<ResultInfo>>,
     waker: Option<WakeHandle>,
+    output_offset: usize,
+    output_dragging: bool,
+    copy_pending: bool,
+    copy_receiver: Option<Receiver<bool>>,
+    copy_status: &'static str,
 }
 
 impl Installer {
@@ -144,6 +173,11 @@ impl Installer {
             checking: false,
             receiver: None,
             waker: None,
+            output_offset: 0,
+            output_dragging: false,
+            copy_pending: false,
+            copy_receiver: None,
+            copy_status: "Copiar salida",
         }
     }
 }
@@ -156,6 +190,33 @@ impl XdgAppHandler for Installer {
         self.waker = Some(waker);
     }
     fn poll_background(&mut self) -> bool {
+        if self.copy_pending {
+            self.copy_pending = false;
+            let payload = self.details;
+            let (tx, rx) = mpsc::channel();
+            self.copy_receiver = Some(rx);
+            let waker = self.waker.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(copy_output(payload.as_str()).is_ok());
+                if let Some(waker) = waker {
+                    waker.wake();
+                }
+            });
+        }
+        let mut changed = false;
+        if let Some(ok) = self
+            .copy_receiver
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        {
+            self.copy_receiver = None;
+            self.copy_status = if ok {
+                "Salida copiada"
+            } else {
+                "Error al copiar"
+            };
+            changed = true;
+        }
         if self.pending {
             self.pending = false;
             let checking = self.checking;
@@ -190,6 +251,8 @@ impl XdgAppHandler for Installer {
             self.receiver = None;
             self.ok = result.ok;
             self.details = result.message;
+            self.output_offset = self.details.as_str().lines().count().saturating_sub(9);
+            self.copy_status = "Copiar salida";
             if self.checking {
                 self.path = result.path;
                 self.step = if self.ok { Step::Review } else { Step::Select };
@@ -198,7 +261,7 @@ impl XdgAppHandler for Installer {
             }
             return true;
         }
-        false
+        changed
     }
     fn frame(
         &mut self,
@@ -256,16 +319,81 @@ impl XdgAppHandler for Installer {
         } else {
             72.0
         };
-        // Show the last lines of APT output, where its final error/result appears.
-        let count = body.lines().count();
-        for (i, line) in body.lines().skip(count.saturating_sub(10)).enumerate() {
-            canvas.draw_text(
-                text,
-                line,
-                UiRect::new(20.0, start + i as f32 * 23.0, w - 40.0, 23.0),
-                theme.text_primary,
-                theme.font_size - 1.0,
+        if self.step == Step::Done {
+            let rect = UiRect::new(20.0, start, w - 40.0, h - start - 104.0);
+            RectWidget::bordered(rect, theme.bg_widget, theme.border).draw(canvas, theme);
+            let visible = ((rect.h - 12.0) / 23.0).floor().max(1.0) as usize;
+            let count = body.lines().count();
+            let max = count.saturating_sub(visible);
+            if rect.contains(input.pointer_pos.0, input.pointer_pos.1) {
+                self.output_offset = (self.output_offset as f32 + input.scroll_delta_y)
+                    .clamp(0.0, max as f32) as usize;
+            }
+            if input.key_up {
+                self.output_offset = self.output_offset.saturating_sub(1);
+            }
+            if input.key_down {
+                self.output_offset = self.output_offset.saturating_add(1);
+            }
+            self.output_offset = self.output_offset.min(max);
+            ScrollbarWidget {
+                rect: UiRect::new(rect.x + rect.w - 14.0, rect.y + 6.0, 8.0, rect.h - 12.0),
+                total_items: count,
+                visible_items: visible,
+            }
+            .show(
+                canvas,
+                input,
+                theme,
+                &mut self.output_offset,
+                &mut self.output_dragging,
             );
+            for (i, line) in body
+                .lines()
+                .skip(self.output_offset)
+                .take(visible)
+                .enumerate()
+            {
+                canvas.draw_text(
+                    text,
+                    line,
+                    UiRect::new(
+                        rect.x + 8.0,
+                        rect.y + 6.0 + i as f32 * 23.0,
+                        rect.w - 30.0,
+                        23.0,
+                    ),
+                    theme.text_primary,
+                    theme.font_size - 1.0,
+                );
+            }
+            let copy = ButtonWidget {
+                rect: UiRect::new(20.0, h - 94.0, 170.0, 32.0),
+                label: self.copy_status,
+                variant: ButtonVariant::Normal,
+                focused: false,
+                disabled: self.details.is_empty()
+                    || self.copy_pending
+                    || self.copy_receiver.is_some(),
+            }
+            .show(canvas, text, input, theme)
+            .clicked;
+            if copy {
+                self.copy_pending = true;
+                if let Some(waker) = &self.waker {
+                    waker.wake();
+                }
+            }
+        } else {
+            for (i, line) in body.lines().take(10).enumerate() {
+                canvas.draw_text(
+                    text,
+                    line,
+                    UiRect::new(20.0, start + i as f32 * 23.0, w - 40.0, 23.0),
+                    theme.text_primary,
+                    theme.font_size - 1.0,
+                );
+            }
         }
         let busy = self.step == Step::Running;
         let cancel = ButtonWidget {

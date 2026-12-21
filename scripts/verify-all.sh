@@ -110,6 +110,8 @@ cargo clippy --workspace --all-targets --release -- -D warnings
 echo ""
 echo "=== [5/7] Tests unitarios + auditoria de 0 asignaciones en renderizado ==="
 cargo test --workspace --release
+python3 scripts/tests/test_install.py
+python3 scripts/tests/test_labwc_runtime.py
 
 echo ""
 echo "=== [6/7] Release build, instalacion multi-call arenade + symlinks en ~/.local/bin y control de tamanos ==="

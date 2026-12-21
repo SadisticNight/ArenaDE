@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="arenade_toplevel_identity_v1">
+  <copyright>Copyright 2026 ArenaDE contributors. SPDX-License-Identifier: MIT</copyright>
+  <interface name="arenade_toplevel_identity_manager_v1" version="1">
+    <description summary="exact WLR to ext-toplevel identity bridge">
+      Resolves a WLR management object belonging to the requesting client to
+      the ext-foreign-toplevel-list identifier of the same compositor view.
+      Never matches titles, application IDs or enumeration order.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <request name="identify">
+      <arg name="object_id" type="uint" summary="client-local WLR handle object ID"/>
+      <arg name="cookie" type="uint" summary="request correlation token"/>
+    </request>
+    <event name="identifier">
+      <arg name="cookie" type="uint"/>
+      <arg name="identifier" type="string" summary="ext identifier, or empty if closed or unknown"/>
+    </event>
+  </interface>
+</protocol>

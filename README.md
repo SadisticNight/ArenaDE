@@ -20,7 +20,9 @@ Para seleccionar labwc explícitamente, tanto en una instalación nueva como al 
 
 También se admite `--wm=kwin_wayland`. La elección se guarda en `~/.config/arenade/config.toml`; no hace falta editar `arenade-start` ni crear un wrapper con `export ARENADE_WM`. El registro de la sesión sustituye el wrapper anterior y guarda un respaldo si ya existía.
 
-Sin `--wm`, se conserva la elección existente. En instalaciones nuevas el instalador puede seleccionar KWin si detecta una versión de labwc anterior a la utilizada como referencia por ArenaDE. Instalar los paquetes de una distribución no actualiza labwc automáticamente a una versión fuera de sus repositorios: la referencia local es labwc 0.20.3 y Ubuntu 26.04 distribuye [0.9.3](https://packages.ubuntu.com/resolute/labwc). No se garantiza una apariencia idéntica entre esas versiones; seleccionar `--wm=labwc` conserva esa elección explícita.
+Sin `--wm`, se conserva la elección existente; una instalación nueva utiliza el runtime privado de labwc. En Ubuntu 26.04 y Kali se preparan **labwc 0.20.3 + wlroots 0.20.2**, aislados bajo `~/.local/share/arenade/runtime/`, sin reemplazar el compositor ni las bibliotecas del sistema. wlroots y libsfdo se enlazan estáticamente, y los controladores gráficos siguen siendo los del anfitrión. La sesión abierta no se reinicia: el runtime se usa al volver a entrar.
+
+Para distribuir el runtime compilado se puede exportar un archivo con `scripts/build-labwc-runtime.sh --prepare-only --export-archive /ruta/runtime.tar.gz` e instalarlo con `./scripts/install.sh --runtime-archive=/ruta/runtime.tar.gz --wm=labwc`. Se exige la misma distribución/versión, arquitectura y revisión de la receta. `--runtime=system` conserva una salida explícita al compositor anfitrión; sin el puente de identidad de ArenaDE no se garantiza captura exacta por ventana. Véase [arquitectura, compatibilidad y verificación de miniaturas](docs/revision-miniaturas-labwc.md).
 
 ### Dependencias instaladas
 
@@ -33,7 +35,7 @@ Sin `--wm`, se conserva la elección existente. En instalaciones nuevas el insta
 | Integración del escritorio | `xdg-utils`, `desktop-file-utils`, `network-manager`, `bluez`, `udisks2`, `upower`, `polkitd`, `pkexec` |
 | Audio, brillo y capturas | `pulseaudio-utils`, `brightnessctl`, `wl-clipboard`, `grim` |
 
-La lista ejecutable está en [scripts/install-deps.sh](scripts/install-deps.sh). Sin `--wm`, se instalan ambos compositores para disponer de una alternativa. Algunos paquetes están en el componente `universe` de Ubuntu; si APT no los encuentra, revisa los repositorios habilitados.
+Las listas ejecutables están en [scripts/install-deps.sh](scripts/install-deps.sh) y [scripts/install-runtime-deps.sh](scripts/install-runtime-deps.sh); la segunda incluye Meson, Ninja y las cabeceras necesarias para el compositor privado. Sin `--wm`, se instalan ambos compositores para disponer de una alternativa. Algunos paquetes están en el componente `universe` de Ubuntu; si APT no los encuentra, revisa los repositorios habilitados.
 
 `libxkbcommon0` por sí solo no basta para compilar: el error `unable to find library -lxkbcommon` requiere `libxkbcommon-dev`. Los dos paquetes Qt son necesarios para la configuración de sesión `QT_QPA_PLATFORMTHEME=qt6ct:qt5ct`.
 
@@ -71,7 +73,7 @@ Para instalar exclusivamente en los directorios del usuario:
 ./scripts/install.sh --no-build --user-only
 ```
 
-**`--user-only` no registra ni actualiza la sesión del sistema.** El script lo indica al terminar. Ejecuta después `./scripts/install.sh --no-build` para registrarla automáticamente. `--no-build` falla si falta `target/release/arenade`; nunca inicia una compilación silenciosa.
+**`--user-only` no registra ni actualiza la sesión del sistema.** El script lo indica al terminar. Ejecuta después `./scripts/install.sh --no-build` para registrarla automáticamente. `--no-build` falla si falta `target/release/arenade` y no recompila ArenaDE. El runtime privado se prepara si todavía falta; usa un archivo local con `--runtime-archive` para evitar compilarlo en destino.
 
 Antes de aplicar cambios se respaldan los directorios de configuración existentes de ArenaDE, labwc, GTK y Qt, y los archivos de KWin, en `${XDG_STATE_HOME:-~/.local/state}/arenade/install-backups/`. Se conservan los ajustes existentes, salvo la elección explícita de `--wm` y los ajustes de apariencia sincronizados por ArenaDE. Un error al sincronizar el tema detiene la instalación y se muestra en la terminal. La salida de las sesiones iniciadas desde el gestor de login se guarda en `~/.local/state/arenade/session.log`.
 

@@ -299,7 +299,7 @@ mod tests {
         .unwrap();
         assert!(desktop_file_info(&link_path).is_none());
 
-        let long_icon = "/home/usuario_muy_largo_ubuntu/.local/share/icons/hicolor/256x256/apps/antigravity.png";
+        let long_icon = "/home/usuario_con_un_nombre_muy_largo_para_la_regresion_de_iconos_ubuntu/.local/share/icons/hicolor/256x256/apps/antigravity.png";
         assert!(long_icon.len() > 96);
         let long_path = dir.join("antigravity.desktop");
         std::fs::write(

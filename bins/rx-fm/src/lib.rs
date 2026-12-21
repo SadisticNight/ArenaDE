@@ -450,7 +450,6 @@ pub struct FmApp {
     pub(crate) properties_rx: Option<std::sync::mpsc::Receiver<Option<FileProperties>>>,
     pub(crate) motion_regions: FixedSlotArena<UiRect, 384>,
     pub(crate) status_msg: InlineStr<96>,
-    pub(crate) terminal_cmd: InlineStr<64>,
     pub(crate) filter_active: bool,
     pub(crate) col_widths: [f32; 4],
     pub(crate) col_resizing: Option<(usize, f32, f32)>,
@@ -674,11 +673,6 @@ impl FmApp {
             properties_rx: None,
             motion_regions: FixedSlotArena::new(),
             status_msg: InlineStr::new(),
-            terminal_cmd: if cfg.terminal_cmd.is_empty() {
-                InlineStr::from_str_truncate("rx-terminal")
-            } else {
-                cfg.terminal_cmd
-            },
             filter_active: false,
             col_widths: [286.0, 178.0, 152.0, 96.0],
             col_resizing: None,
@@ -2121,9 +2115,6 @@ impl XdgAppHandler for FmApp {
             cfg.icon_theme.as_str()
         };
         self.icons.set_theme(icon_theme);
-        if !cfg.terminal_cmd.is_empty() {
-            self.terminal_cmd = cfg.terminal_cmd;
-        }
         self.pending_redraw = true;
     }
 

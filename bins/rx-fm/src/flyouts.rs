@@ -49,33 +49,50 @@ fn copy_text_wl(text: String) {
     });
 }
 
-fn spawn_terminal_in(cmd: InlineStr<64>, dir: PathBuf) {
+// Resolve the native applet beside ArenaDE: graphical sessions may omit
+// ~/.local/bin from PATH. Never substitute an unrelated external terminal.
+fn terminal_command_in(dir: &Path) -> Command {
+    let mut command = core_ui::applet_command("rx-terminal");
+    command.arg("--directory").arg(dir).current_dir(dir);
+    command
+}
+
+fn spawn_terminal_in(dir: PathBuf) {
     std::thread::spawn(move || {
-        let candidates = [
-            cmd.as_str(),
-            "rx-terminal",
-            "kitty",
-            "alacritty",
-            "foot",
-            "wezterm",
-        ];
-        for bin in candidates.into_iter().filter(|bin| !bin.is_empty()) {
-            let mut command = Command::new(bin);
-            if bin == "rx-terminal" || bin.ends_with("/rx-terminal") {
-                command.arg("--directory").arg(&dir);
-            }
-            if let Ok(mut child) = command
-                .current_dir(&dir)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
+        match terminal_command_in(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+        {
+            Ok(mut child) => {
                 let _ = child.wait();
-                break;
             }
+            Err(error) => eprintln!("rx-fm: no se pudo abrir rx-terminal: {error}"),
         }
     });
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+
+    #[test]
+    fn native_terminal_preserves_directory_with_spaces() {
+        let dir = Path::new("/tmp/ArenaDE carpeta con espacios");
+        let command = terminal_command_in(dir);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(command.get_current_dir(), Some(dir));
+        assert_eq!(
+            &args[args.len() - 2..],
+            [std::ffi::OsStr::new("--directory"), dir.as_os_str()]
+        );
+        let program = Path::new(command.get_program());
+        assert!(program.is_absolute());
+        assert!(
+            program.file_name() == Some(std::ffi::OsStr::new("rx-terminal"))
+                || args.first() == Some(&std::ffi::OsStr::new("rx-terminal"))
+        );
+    }
 }
 
 fn draw_popup_surface(canvas: &mut SurfaceCanvas, rect: UiRect, palette: &FmPalette) {
@@ -896,7 +913,7 @@ impl FmApp {
                 }
             }
             QuickProperties => self.request_properties(path),
-            QuickTerminal => spawn_terminal_in(self.terminal_cmd, path.to_path_buf()),
+            QuickTerminal => spawn_terminal_in(path.to_path_buf()),
             QuickCompress(format) => {
                 let path = path.to_path_buf();
                 self.run_archive_job(move || {
@@ -1013,7 +1030,7 @@ impl FmApp {
 
     pub(crate) fn open_terminal_here(&self) {
         if let Some(dir) = self.file_action_dir() {
-            spawn_terminal_in(self.terminal_cmd, dir.to_path_buf());
+            spawn_terminal_in(dir.to_path_buf());
         }
     }
 
@@ -2969,7 +2986,7 @@ impl FmApp {
                 );
                 if c_term {
                     let cwd = self.tab().cwd.clone();
-                    spawn_terminal_in(self.terminal_cmd, cwd);
+                    spawn_terminal_in(cwd);
                     close_flyout = true;
                 }
                 ry += 30.0;

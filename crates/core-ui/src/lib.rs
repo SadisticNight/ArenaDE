@@ -27,6 +27,7 @@ pub mod sync;
 pub mod theme;
 pub mod theme_loader;
 pub mod time;
+pub mod toplevel_identity;
 pub mod wayland;
 pub mod widgets;
 pub mod wlr_control;

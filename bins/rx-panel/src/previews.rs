@@ -7,7 +7,7 @@ mod native;
 use core_arena::InlineStr;
 use core_ui::wayland::WakeHandle;
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -27,9 +27,6 @@ pub const MAX_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
 pub struct Target {
     pub id: InlineStr<32>,
     pub uuid: InlineStr<64>,
-    pub app: InlineStr<64>,
-    pub title: InlineStr<96>,
-    pub ordinal: usize,
 }
 #[derive(Clone, Copy)]
 struct Request {
@@ -39,11 +36,12 @@ struct Request {
 }
 struct ResultBatch {
     generation: u64,
-    images: [Option<Pixmap>; MAX_VISIBLE],
+    images: [Option<Arc<Pixmap>>; MAX_VISIBLE],
 }
 
 pub struct Controller {
     tx: Option<mpsc::SyncSender<Request>>,
+    command_wake: Option<UnixStream>,
     result: Arc<Mutex<Option<ResultBatch>>>,
     cancel: Arc<AtomicU64>,
     waker: Arc<OnceLock<WakeHandle>>,
@@ -55,7 +53,7 @@ pub struct Controller {
     cache: [Option<(InlineStr<32>, Arc<Pixmap>)>; 16],
     cache_cursor: usize,
     priming: bool,
-    last_active: InlineStr<32>,
+    background: Option<Target>,
 }
 impl Controller {
     pub fn new(live: bool) -> Self {
@@ -66,11 +64,24 @@ impl Controller {
         let worker_cancel = cancel.clone();
         let waker = Arc::new(OnceLock::<WakeHandle>::new());
         let worker_waker = waker.clone();
-        let sender = if live {
+        let sockets = UnixStream::pair()
+            .ok()
+            .filter(|(a, b)| a.set_nonblocking(true).is_ok() && b.set_nonblocking(true).is_ok());
+        let mut command_wake = None;
+        let sender = if let (true, Some((ui_socket, worker_socket))) = (live, sockets) {
+            command_wake = Some(ui_socket);
             std::thread::Builder::new()
                 .name("panel-previews".into())
                 .stack_size(512 * 1024)
-                .spawn(move || worker(requests, worker_result, worker_cancel, worker_waker))
+                .spawn(move || {
+                    worker(
+                        requests,
+                        worker_result,
+                        worker_cancel,
+                        worker_waker,
+                        worker_socket,
+                    )
+                })
                 .ok()
                 .map(|_| tx)
         } else {
@@ -78,6 +89,7 @@ impl Controller {
         };
         Self {
             tx: sender,
+            command_wake,
             result,
             cancel,
             waker,
@@ -89,7 +101,7 @@ impl Controller {
             cache: std::array::from_fn(|_| None),
             cache_cursor: 0,
             priming: false,
-            last_active: InlineStr::new(),
+            background: None,
         }
     }
     pub fn set_waker(&self, waker: WakeHandle) {
@@ -127,11 +139,14 @@ impl Controller {
             if let Err(mpsc::TrySendError::Full(request)) = tx.try_send(request) {
                 self.pending = Some(request);
             }
+            if let Some(mut socket) = self.command_wake.as_ref() {
+                let _ = socket.write(&[1]);
+            }
         }
     }
     pub fn poll(&mut self) -> bool {
         self.send_pending();
-        let Some(batch) = self.result.lock().ok().and_then(|mut slot| slot.take()) else {
+        let Some(batch) = self.result.try_lock().ok().and_then(|mut slot| slot.take()) else {
             return false;
         };
         if batch.generation != self.generation || self.len == 0 {
@@ -142,7 +157,6 @@ impl Controller {
                 continue;
             };
             let id = self.targets[i].id;
-            let image = Arc::new(image);
             let slot = self
                 .cache
                 .iter()
@@ -156,24 +170,33 @@ impl Controller {
             self.cache[slot] = Some((id, Arc::clone(&image)));
             self.images[i] = Some(image);
         }
-        if self.priming {
-            self.clear();
-            return false;
-        }
-        true
+        !self.priming
     }
     pub fn prime(&mut self, target: Target) {
-        if self.tx.is_none() || self.len != 0 || self.last_active == target.id {
+        self.background = Some(target);
+        if self.tx.is_none() || self.is_active() || (self.priming && self.targets[0] == target) {
             return;
         }
-        self.last_active = target.id;
         let mut targets = [Target::default(); MAX_VISIBLE];
         targets[0] = target;
         self.request(targets, 1);
         self.priming = true;
     }
 
+    pub fn pause_background(&mut self) {
+        self.background = None;
+        if self.priming {
+            self.clear();
+        }
+    }
+
     pub fn forget(&mut self, id: &str) {
+        if self
+            .background
+            .is_some_and(|target| target.id.as_str() == id)
+        {
+            self.background = None;
+        }
         for entry in &mut self.cache {
             if entry.as_ref().is_some_and(|(key, _)| key.as_str() == id) {
                 *entry = None;
@@ -198,7 +221,7 @@ impl Controller {
         self.generation = self.generation.wrapping_add(1).max(1);
         self.cancel.store(self.generation, Ordering::Release);
         self.len = 0;
-        if let Ok(mut slot) = self.result.lock() {
+        if let Ok(mut slot) = self.result.try_lock() {
             *slot = None;
         }
         self.targets = [Target::default(); MAX_VISIBLE];
@@ -209,11 +232,49 @@ impl Controller {
             len: 0,
         });
         self.send_pending();
+        if let Some(target) = self.background {
+            self.prime(target);
+        }
     }
 }
 impl Drop for Controller {
     fn drop(&mut self) {
         self.cancel.store(u64::MAX, Ordering::Release);
+        if let Some(mut socket) = self.command_wake.as_ref() {
+            let _ = socket.write(&[1]);
+        }
+    }
+}
+fn publish(
+    result: &Mutex<Option<ResultBatch>>,
+    cancel: &AtomicU64,
+    waker: &OnceLock<WakeHandle>,
+    generation: u64,
+    images: [Option<Arc<Pixmap>>; MAX_VISIBLE],
+) {
+    if images.iter().all(Option::is_none) {
+        return;
+    }
+    let Ok(mut slot) = result.lock() else {
+        return;
+    };
+    if cancel.load(Ordering::Acquire) != generation {
+        return;
+    }
+    if let Some(previous) = slot.as_mut().filter(|b| b.generation == generation) {
+        for (old, new) in previous.images.iter_mut().zip(images) {
+            if new.is_some() {
+                *old = new;
+            }
+        }
+    } else {
+        *slot = Some(ResultBatch { generation, images });
+    }
+    // The UI uses try_lock: release before waking it so the only notification
+    // cannot be consumed while the result is still locked by this worker.
+    drop(slot);
+    if let Some(waker) = waker.get() {
+        waker.wake();
     }
 }
 fn worker(
@@ -221,62 +282,99 @@ fn worker(
     result: Arc<Mutex<Option<ResultBatch>>>,
     cancel: Arc<AtomicU64>,
     waker: Arc<OnceLock<WakeHandle>>,
+    mut commands: UnixStream,
 ) {
     let mut native = None;
+    let mut native_attempted = false;
     let kwin_capture_allowed = !std::path::Path::new("/sys/module/vmwgfx").is_dir();
     let mut kwin = None;
-    while let Ok(mut request) = rx.recv() {
-        while let Ok(newer) = rx.try_recv() {
-            request = newer;
+    let mut current: Option<Request> = None;
+    let mut pending = rx.recv().ok();
+    loop {
+        if cancel.load(Ordering::Acquire) == u64::MAX {
+            return;
         }
-        if request.len == 0 {
-            native = None;
-            kwin = None;
-            continue;
+        let mut bytes = [0; 64];
+        while commands.read(&mut bytes).is_ok_and(|n| n > 0) {}
+        let mut changed = false;
+        if let Some(request) = pending.take() {
+            current = Some(request);
+            changed = true;
         }
-        let mut images = std::array::from_fn(|_| None);
-        for (i, target) in request.targets.iter().take(request.len).enumerate() {
-            if cancel.load(Ordering::Acquire) != request.generation {
-                break;
-            }
-            let image = if !target.uuid.is_empty() {
-                if !kwin_capture_allowed {
-                    continue;
+        loop {
+            match rx.try_recv() {
+                Ok(request) => {
+                    current = Some(request);
+                    changed = true;
                 }
-                if kwin.is_none() {
-                    kwin = zbus::blocking::connection::Builder::session()
-                        .ok()
-                        .and_then(|b| b.method_timeout(Duration::from_secs(2)).build().ok());
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => return,
+            }
+        }
+        let Some(request) = current else {
+            return;
+        };
+        if changed {
+            if let Some(waker) = waker.get() {
+                waker.wake();
+            }
+        }
+        let native_request = request.targets[..request.len]
+            .iter()
+            .any(|t| t.id.as_str().starts_with("wlr-"));
+        if native_request && !native_attempted {
+            native_attempted = true;
+            native = native::Capture::connect();
+            if native.is_none() {
+                eprintln!("rx-panel: captura por ventana no disponible; se necesita el runtime labwc de ArenaDE o los protocolos ext de captura.");
+            }
+            changed = true;
+        }
+        if let Some(capture) = native.as_mut() {
+            if changed {
+                capture.configure(
+                    request.targets,
+                    if native_request { request.len } else { 0 },
+                );
+            }
+            if let Some(images) = capture.advance() {
+                publish(&result, &cancel, &waker, request.generation, images);
+            } else {
+                native = None;
+                continue;
+            }
+        }
+        // Keep the existing KWin backend; the private labwc runtime never uses this path.
+        if changed && !native_request && request.len > 0 && kwin_capture_allowed {
+            if kwin.is_none() {
+                kwin = zbus::blocking::connection::Builder::session()
+                    .ok()
+                    .and_then(|b| b.method_timeout(Duration::from_secs(2)).build().ok());
+            }
+            let images = std::array::from_fn(|i| {
+                if i >= request.len || cancel.load(Ordering::Acquire) != request.generation {
+                    return None;
                 }
                 kwin.as_ref()
-                    .and_then(|conn| capture_kwin(conn, target.uuid.as_str()))
-            } else {
-                if native.is_none() {
-                    native = native::Capture::connect();
-                }
-                native
-                    .as_mut()
-                    .and_then(|capture| capture.capture(target, &cancel, request.generation))
-            };
-            images[i] = image;
+                    .and_then(|conn| capture_kwin(conn, request.targets[i].uuid.as_str()))
+                    .map(Arc::new)
+            });
+            publish(&result, &cancel, &waker, request.generation, images);
         }
-        let mut notified = false;
-        if let Ok(mut slot) = result.lock() {
-            if cancel.load(Ordering::Acquire) == request.generation {
-                *slot = Some(ResultBatch {
-                    generation: request.generation,
-                    images,
-                });
-                notified = true;
+        if let Some(capture) = native.as_mut() {
+            if !capture.wait(&commands) {
+                native = None;
             }
-        }
-        if notified {
-            if let Some(w) = waker.get() {
-                w.wake();
+        } else {
+            // No active capture: block on commands, never periodically retry a missing protocol.
+            pending = rx.recv().ok();
+            if pending.is_none() {
+                return;
             }
         }
     }
 }
+
 fn metadata(meta: &HashMap<String, OwnedValue>, name: &str) -> Option<u32> {
     u32::try_from(meta.get(name)?.clone()).ok()
 }
@@ -410,13 +508,104 @@ pub(super) fn shrink(
 mod tests {
     use super::*;
     #[test]
+    fn closing_preview_never_waits_for_worker_result_lock() {
+        let mut c = Controller::new(false);
+        c.request([Target::default(); MAX_VISIBLE], 1);
+        let result = c.result.clone();
+        let mut guard = result.lock().unwrap();
+        let mut images = std::array::from_fn(|_| None);
+        images[0] = Pixmap::new(10, 10).map(Arc::new);
+        *guard = Some(ResultBatch {
+            generation: c.generation,
+            images,
+        });
+        let (done, completed) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            c.clear();
+            let _ = done.send(c);
+        });
+        let mut c = completed
+            .recv_timeout(Duration::from_secs(1))
+            .expect("closing the UI must not wait for the capture worker's mutex");
+        assert_eq!(c.len, 0);
+        drop(guard);
+        thread.join().unwrap();
+        assert!(!c.poll(), "a late frame cannot reopen a closed preview");
+        assert!(c.images.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn partial_damage_batches_merge_without_losing_other_windows() {
+        let result = Mutex::new(None);
+        let cancel = AtomicU64::new(7);
+        let waker = OnceLock::new();
+        let first = Arc::new(Pixmap::new(10, 10).unwrap());
+        let second = Arc::new(Pixmap::new(20, 10).unwrap());
+        let mut images = std::array::from_fn(|_| None);
+        images[0] = Some(first.clone());
+        publish(&result, &cancel, &waker, 7, images);
+        let mut images = std::array::from_fn(|_| None);
+        images[1] = Some(second.clone());
+        publish(&result, &cancel, &waker, 7, images);
+        let batch = result.lock().unwrap().take().unwrap();
+        assert!(Arc::ptr_eq(batch.images[0].as_ref().unwrap(), &first));
+        assert!(Arc::ptr_eq(batch.images[1].as_ref().unwrap(), &second));
+        publish(&result, &cancel, &waker, 6, batch.images);
+        assert!(result.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn background_capture_continues_after_hover_and_keeps_the_last_frame() {
+        let mut c = Controller::new(false);
+        let (tx, _rx) = mpsc::sync_channel(1);
+        c.tx = Some(tx);
+        let target = Target {
+            id: InlineStr::from_str_truncate("wlr-1"),
+            uuid: InlineStr::from_str_truncate("stable-window-one"),
+        };
+        c.prime(target);
+        assert!(!c.is_active());
+        let mut images = std::array::from_fn(|_| None);
+        images[0] = Pixmap::new(10, 10).map(Arc::new);
+        *c.result.lock().unwrap() = Some(ResultBatch {
+            generation: c.generation,
+            images,
+        });
+        assert!(!c.poll());
+        let generation = c.generation;
+        c.prime(target);
+        assert_eq!(c.generation, generation);
+        let mut targets = [Target::default(); MAX_VISIBLE];
+        targets[0] = target;
+        c.request(targets, 1);
+        assert!(c.is_active());
+        assert!(c.images[0].is_some());
+        c.clear();
+        assert!(c.priming);
+        assert_eq!(c.targets[0], target);
+        assert!(c.images[0].is_some());
+        c.pause_background();
+        assert_eq!(c.len, 0);
+        assert!(!c.priming);
+        c.request(targets, 1);
+        assert!(
+            c.images[0].is_some(),
+            "minimization keeps the last valid thumbnail"
+        );
+        c.prime(target);
+        c.forget("wlr-1");
+        assert!(c.background.is_none());
+        assert_eq!(c.len, 0);
+    }
+
+    #[test]
     fn unavailable_capture_keeps_last_thumbnail_until_window_closes() {
         let mut controller = Controller::new(false);
         let mut targets = [Target::default(); MAX_VISIBLE];
         targets[0].id = InlineStr::from_str_truncate("wlr-1");
         controller.request(targets, 1);
         let mut images = std::array::from_fn(|_| None);
-        images[0] = Pixmap::new(10, 10);
+        images[0] = Pixmap::new(10, 10).map(Arc::new);
         *controller.result.lock().unwrap() = Some(ResultBatch {
             generation: controller.generation,
             images,

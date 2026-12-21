@@ -3395,6 +3395,10 @@ struct ExtWorkspaceGroupUdata;
 struct ExtWorkspaceUdata;
 
 struct WlrToplevelMgrUdata;
+struct ToplevelIdentityUdata;
+use crate::toplevel_identity::arenade_toplevel_identity_manager_v1::{
+    ArenadeToplevelIdentityManagerV1, Event as IdentityEvent,
+};
 
 static NEXT_WLR_TOPLEVEL_ID: AtomicU32 = AtomicU32::new(1);
 
@@ -3447,6 +3451,7 @@ struct LayerRunner<A: LayerAppHandler> {
     foreign_toplevel_list: ForeignToplevelList,
     _plasma_wm: Option<OrgKdePlasmaWindowManagement>,
     plasma_windows: Vec<(InlineStr<32>, OrgKdePlasmaWindow)>,
+    identity_manager: Option<ArenadeToplevelIdentityManagerV1>,
     wlr_toplevel_mgr: Option<ZwlrForeignToplevelManagerV1>,
     wlr_toplevels: Vec<(InlineStr<32>, ZwlrForeignToplevelHandleV1)>,
     show_desktop_minimized: Vec<InlineStr<32>>,
@@ -3572,6 +3577,14 @@ fn compute_plasma_position(
         margin.0.max(0)
     };
     (x, y)
+}
+
+impl<A: LayerAppHandler> Drop for LayerRunner<A> {
+    fn drop(&mut self) {
+        if let Some(manager) = self.identity_manager.take() {
+            manager.destroy();
+        }
+    }
 }
 
 impl<A: LayerAppHandler + 'static> LayerRunner<A> {
@@ -4321,6 +4334,10 @@ pub fn run_layer_app<A: LayerAppHandler + 'static>(
         } else {
             None
         };
+    let identity_manager = globals.bind(&qh, 1..=1, ToplevelIdentityUdata).ok();
+    if config.namespace == "rx-panel" && wlr_toplevel_mgr.is_some() && identity_manager.is_none() {
+        eprintln!("rx-panel: falta el puente de identidad estable de ventanas; inicia ArenaDE con su runtime privado de labwc para habilitar las miniaturas.");
+    }
     let ext_workspace_mgr: Option<ExtWorkspaceManagerV1> = if config.layer == Layer::Top {
         globals.bind(&qh, 1..=1, ExtWorkspaceMgrUdata).ok()
     } else {
@@ -4370,6 +4387,7 @@ pub fn run_layer_app<A: LayerAppHandler + 'static>(
         foreign_toplevel_list,
         _plasma_wm,
         plasma_windows: Vec::new(),
+        identity_manager,
         wlr_toplevel_mgr,
         wlr_toplevels: Vec::new(),
         show_desktop_minimized: Vec::new(),
@@ -5059,6 +5077,27 @@ impl<A: LayerAppHandler> Dispatch2<OrgKdePlasmaWindow, LayerRunner<A>> for Plasm
     }
 }
 
+impl<A: LayerAppHandler> Dispatch2<ArenadeToplevelIdentityManagerV1, LayerRunner<A>>
+    for ToplevelIdentityUdata
+{
+    fn event(
+        &self,
+        state: &mut LayerRunner<A>,
+        _: &ArenadeToplevelIdentityManagerV1,
+        event: IdentityEvent,
+        _: &Connection,
+        _: &QueueHandle<LayerRunner<A>>,
+    ) {
+        let IdentityEvent::Identifier { cookie, identifier } = event;
+        let mut id = InlineStr::<32>::new();
+        let _ = core::fmt::write(&mut buf_writer(&mut id), format_args!("wlr-{cookie}"));
+        // The callback ignores a window that closed while this reply was pending.
+        state.app.on_toplevel_capture_handle(id.as_str(), &identifier);
+        // A hover may already be open while the asynchronous identity arrives.
+        invalidate_toplevel_views(state);
+    }
+}
+
 impl<A: LayerAppHandler + 'static> Dispatch2<ZwlrForeignToplevelManagerV1, LayerRunner<A>>
     for WlrToplevelMgrUdata
 {
@@ -5154,6 +5193,16 @@ impl<A: LayerAppHandler> Dispatch2<ZwlrForeignToplevelHandleV1, LayerRunner<A>>
                         app_id: info.app_id.as_str(),
                         title: info.title.as_str(),
                     });
+                    if let Some(manager) = &state.identity_manager {
+                        if let Some(cookie) = info
+                            .id_str
+                            .as_str()
+                            .strip_prefix("wlr-")
+                            .and_then(|s| s.parse::<u32>().ok())
+                        {
+                            manager.identify(proxy.id().protocol_id(), cookie);
+                        }
+                    }
                 } else {
                     state.app.on_toplevel_event(ToplevelEvent::Updated {
                         id: info.id_str.as_str(),

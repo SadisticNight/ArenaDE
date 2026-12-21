@@ -307,7 +307,7 @@ mod tests {
     #[test]
     fn cache_preserves_long_absolute_icon_paths_over_96_bytes() {
         let mut cache = Cache::default();
-        let long_icon = "/home/usuario_muy_largo_ubuntu/.local/share/icons/hicolor/256x256/apps/antigravity.png";
+        let long_icon = "/home/usuario_con_un_nombre_muy_largo_para_la_regresion_de_iconos_ubuntu/.local/share/icons/hicolor/256x256/apps/antigravity.png";
         assert!(long_icon.len() > 96);
         let resolved = cache.resolve(app_key("antigravity-app"), 0, |_| {
             IconRef::from_str_truncate(long_icon)
