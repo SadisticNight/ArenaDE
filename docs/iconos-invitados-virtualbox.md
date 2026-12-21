@@ -6,6 +6,8 @@ Los PNG RGBA transparentes se guardan en `assets/icons/ArenaDE-Cobre/scalable/ap
 
 ## Aplicación a una VM
 
+Corrección de despliegue de Kali: la barra usa `ArenaDE-Cobre-Panel/32x32/apps/vbox-kali.png`, que conservaba el dragón anterior. Se sincronizó con el PNG de 32 px del tema principal, y se actualizaron las tres copias instaladas de Kali en ambos temas. La resolución por título y metadatos ya selecciona `vbox-kali`; no se modificó código. Se regeneró la caché GTK del tema del panel (correcta); la herramienta GTK rechazó la del tema principal como inválida, pendiente de revisión independiente. Se solicitó el reinicio del panel supervisado para descartar su raster en memoria. La comprobación visual final queda a cargo del usuario.
+
 Revisión de Kali: se reemplazó el dragón genérico por una adaptación cristalina de la silueta oficial obtenida de `https://www.kali.org/images/kali-dragon-icon.svg`: trazos blancos/plateados, cuernos largos hacia la izquierda, cuerpo fino y arco azul posterior. Se modificaron únicamente los dos PNG `vbox-kali`. Las variantes compuestas VirtualBox+Ubuntu y VirtualBox+Kali descartadas no se instalaron y sus imágenes generadas se eliminaron. Ubuntu conserva su icono anterior. Prompt de esta revisión: reproducir fielmente la geometría del dragón oficial en cristal blanco/plateado, arco zafiro, biseles luminosos y reflejos iridiscentes, exterior transparente; herramienta integrada `imagegen`.
 
 La barra actual ya resuelve `vbox-kali` y `vbox-ubuntu` para las VMs reconocidas; esta revisión solo sustituye el recurso gráfico de Kali. Verificación de dimensiones, RGBA y transparencia completada; tests, compilación y comprobación en sesión real quedan a cargo del usuario por su instrucción en este chat.
