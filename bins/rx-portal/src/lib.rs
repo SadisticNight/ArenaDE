@@ -56,7 +56,7 @@ mod tests {
     use core_arena::CycleArena;
     use core_ui::wayland::wayland_client::protocol::wl_shm;
     use core_ui::{InputState, SurfaceCanvas, TextEngine, Theme, XdgAppHandler};
-    use zbus::zvariant::{OwnedValue, Value};
+    use zbus::zvariant::OwnedValue;
 
     use crate::capture::{shm_to_bgrx, CaptureTarget, OutputEntry, WindowEntry};
     use crate::picker::{PickerApp, PickerRequest};
@@ -74,9 +74,9 @@ mod tests {
         assert!(!def.multiple);
 
         let mut custom: HashMap<String, OwnedValue> = HashMap::new();
-        custom.insert("types".to_string(), Value::from(SOURCE_WINDOW | 4u32).into());
-        custom.insert("cursor_mode".to_string(), Value::from(CURSOR_HIDDEN).into());
-        custom.insert("multiple".to_string(), Value::from(true).into());
+        custom.insert("types".to_string(), OwnedValue::from(SOURCE_WINDOW | 4u32));
+        custom.insert("cursor_mode".to_string(), OwnedValue::from(CURSOR_HIDDEN));
+        custom.insert("multiple".to_string(), OwnedValue::from(true));
         let parsed = parse_source_options(&custom);
         assert_eq!(parsed.types, SOURCE_WINDOW);
         assert_eq!(parsed.cursor_mode, CURSOR_HIDDEN);
