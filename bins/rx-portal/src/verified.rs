@@ -78,10 +78,10 @@ verus! {
 pub fn normalize_source_types(raw_types: u32) -> (res: u32)
     ensures
         res >= 1 && res <= 3,
-        (raw_types & 3u32) != 0 ==> res == (raw_types & 3u32),
-        (raw_types & 3u32) == 0 ==> res == 3u32,
+        (raw_types % 4u32) != 0 ==> res == (raw_types % 4u32),
+        (raw_types % 4u32) == 0 ==> res == 3u32,
 {
-    let masked = raw_types & 3u32;
+    let masked = raw_types % 4u32;
     if masked == 0 {
         3
     } else {
@@ -120,7 +120,12 @@ pub fn clamp_dim_i32(dim: u32) -> (res: i32)
     }
 }
 
+} // verus!
+
+verus! {
+
 /// Validates Wayland SHM capture geometry and returns `(row_bytes, total_bytes)` without overflow.
+#[cfg_attr(verus_keep_ghost, verifier::nonlinear)]
 pub fn checked_capture_layout(
     width: u32,
     height: u32,
@@ -129,18 +134,15 @@ pub fn checked_capture_layout(
     max_bytes: usize,
 ) -> (res: Option<(usize, usize)>)
     ensures
-        match res {
-            Some((row_bytes, total_bytes)) => {
-                width > 0
-                    && height > 0
-                    && row_bytes == (width as usize) * 4
-                    && total_bytes == row_bytes * (height as usize)
-                    && total_bytes <= max_bytes
-                    && (stride as usize) >= row_bytes
-                    && (stride as usize) * (height as usize) <= src_len
-            }
-            None => true,
-        },
+        res is Some ==> (
+            width > 0
+                && height > 0
+                && res->0.0 == (width as usize) * 4
+                && res->0.1 == res->0.0 * (height as usize)
+                && res->0.1 <= max_bytes
+                && (stride as usize) >= res->0.0
+                && (stride as usize) * (height as usize) <= src_len
+        ),
 {
     if width == 0 || height == 0 || width > 16384 || height > 16384 {
         return None;
@@ -163,6 +165,7 @@ pub fn checked_capture_layout(
 }
 
 /// Computes `(row_stride, copy_len)` for a PipeWire buffer without division-by-zero or overflow.
+#[cfg_attr(verus_keep_ghost, verifier::nonlinear)]
 pub fn checked_pipewire_copy_len(
     width: u32,
     height: u32,

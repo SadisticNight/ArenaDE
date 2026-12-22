@@ -1,7 +1,7 @@
 //! PipeWire `Video/Source` stream publisher for `rx-portal`.
 //!
 //! Runs a dedicated PipeWire `MainLoopBox` thread + Wayland capture thread,
-//! publishing `BGRx` frames without `unsafe` code in ArenaDE.
+//! publishing `BGRx` frames in 100% safe Rust in ArenaDE.
 
 use std::cell::RefCell;
 use std::io::Cursor;
