@@ -392,11 +392,7 @@ impl XdgAppHandler for PickerApp {
             disabled: !self.can_confirm(),
         }
         .show(canvas, text, input, theme);
-        if share_res.clicked && self.confirm() {
-            return false;
-        }
-
-        true
+        !(share_res.clicked && self.confirm())
     }
 }
 

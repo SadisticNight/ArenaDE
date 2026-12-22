@@ -115,14 +115,24 @@ pub fn shm_to_bgrx(
         if is_bgrx_order && !matches!(format, wl_shm::Format::Argb8888) {
             dst_row.copy_from_slice(src_row);
         } else if is_bgrx_order {
-            for (s, d) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+            for (s, d) in src_row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+            {
                 d[0] = s[0];
                 d[1] = s[1];
                 d[2] = s[2];
                 d[3] = 255;
             }
         } else {
-            for (s, d) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+            for (s, d) in src_row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+            {
                 d[0] = s[2];
                 d[1] = s[1];
                 d[2] = s[0];
