@@ -104,28 +104,49 @@ fn build_buffers_pod(width: u32, height: u32) -> Vec<u8> {
     let h = crate::verified::clamp_dim_i32(height.min(16384));
     let stride = w.saturating_mul(4);
     let size = stride.saturating_mul(h);
-    let obj = object!(
-        SpaTypes::ObjectParamBuffers,
-        ParamType::Buffers,
-        property!(
-            spa::sys::SPA_PARAM_BUFFERS_buffers,
-            Choice,
-            Range,
-            Int,
-            4i32,
-            2i32,
-            8i32
-        ),
-        property!(spa::sys::SPA_PARAM_BUFFERS_blocks, Int, 1i32),
-        property!(spa::sys::SPA_PARAM_BUFFERS_size, Int, size),
-        property!(spa::sys::SPA_PARAM_BUFFERS_stride, Int, stride),
-        property!(spa::sys::SPA_PARAM_BUFFERS_align, Int, 16i32),
-        property!(
-            spa::sys::SPA_PARAM_BUFFERS_dataType,
-            Int,
-            1i32 << spa::sys::SPA_DATA_MemFd
-        )
-    );
+    let obj = spa::pod::Object {
+        type_: SpaTypes::ObjectParamBuffers.as_raw(),
+        id: ParamType::Buffers.as_raw(),
+        properties: vec![
+            spa::pod::Property {
+                key: spa::sys::SPA_PARAM_BUFFERS_buffers,
+                flags: spa::pod::PropertyFlags::empty(),
+                value: Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                    spa::utils::ChoiceFlags::empty(),
+                    spa::utils::ChoiceEnum::Range {
+                        default: 4,
+                        min: 2,
+                        max: 8,
+                    },
+                ))),
+            },
+            spa::pod::Property {
+                key: spa::sys::SPA_PARAM_BUFFERS_blocks,
+                flags: spa::pod::PropertyFlags::empty(),
+                value: Value::Int(1),
+            },
+            spa::pod::Property {
+                key: spa::sys::SPA_PARAM_BUFFERS_size,
+                flags: spa::pod::PropertyFlags::empty(),
+                value: Value::Int(size),
+            },
+            spa::pod::Property {
+                key: spa::sys::SPA_PARAM_BUFFERS_stride,
+                flags: spa::pod::PropertyFlags::empty(),
+                value: Value::Int(stride),
+            },
+            spa::pod::Property {
+                key: spa::sys::SPA_PARAM_BUFFERS_align,
+                flags: spa::pod::PropertyFlags::empty(),
+                value: Value::Int(16),
+            },
+            spa::pod::Property {
+                key: spa::sys::SPA_PARAM_BUFFERS_dataType,
+                flags: spa::pod::PropertyFlags::empty(),
+                value: Value::Int(1i32 << spa::sys::SPA_DATA_MemFd),
+            },
+        ],
+    };
     PodSerializer::serialize(Cursor::new(Vec::new()), &Value::Object(obj))
         .map(|(cursor, _)| cursor.into_inner())
         .unwrap_or_default()
@@ -173,7 +194,7 @@ pub fn start_pipewire_stream(
     let join = std::thread::Builder::new()
         .name("rx-portal-pw".to_string())
         .spawn(move || {
-            let mainloop = match pw::main_loop::MainLoopBox::new(None) {
+            let mainloop = match pw::main_loop::MainLoopRc::new(None) {
                 Ok(m) => m,
                 Err(e) => {
                     let _ = node_tx.send(Err(format!("PipeWire MainLoop failed: {e}")));
@@ -224,7 +245,7 @@ pub fn start_pipewire_stream(
 
             let _listener = match stream
                 .add_local_listener()
-                .state_changed(move |stream, _old, new| {
+                .state_changed(move |stream, _user_data, _old, new| {
                     let node_id = stream.node_id();
                     if node_id != pw::constants::ID_ANY {
                         if let Some(tx) = node_tx_cell.borrow_mut().take() {
@@ -239,7 +260,7 @@ pub fn start_pipewire_stream(
                         }
                     }
                 })
-                .param_changed(move |stream, id, param| {
+                .param_changed(move |stream, _user_data, id, param| {
                     if id != ParamType::Format.as_raw() || param.is_none() {
                         return;
                     }
@@ -250,7 +271,7 @@ pub fn start_pipewire_stream(
                         let _ = stream.update_params(&mut params);
                     }
                 })
-                .process(move |stream| {
+                .process(move |stream, _user_data| {
                     let st = shared_proc.borrow();
                     if let Some(ref frame) = st.latest_frame {
                         write_frame_to_stream(stream, frame);
@@ -295,7 +316,7 @@ pub fn start_pipewire_stream(
             let stream_rc = Rc::new(stream);
             let stream_cmd = Rc::clone(&stream_rc);
             let shared_cmd = Rc::clone(&shared);
-            let mainloop_quit = mainloop.loop_().clone();
+            let mainloop_quit = mainloop.clone();
             let on_closed_cell = RefCell::new(Some(on_closed));
 
             let _rx_watch = pw_rx.attach(mainloop.loop_(), move |cmd| match cmd {

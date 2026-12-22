@@ -245,7 +245,7 @@ impl XdgAppHandler for PickerApp {
         let footer_h = 44.0;
         let list_h = (rest.h - footer_h - 10.0).max(60.0);
         let list_rect = UiRect::new(rest.x, rest.y, rest.w, list_h);
-        RectWidget::bordered(list_rect, theme.bg_surface, theme.border).draw(canvas, theme);
+        RectWidget::bordered(list_rect, theme.bg_widget, theme.border).draw(canvas, theme);
 
         let row_h = 46.0;
         let content_h = len as f32 * row_h;
@@ -297,7 +297,7 @@ impl XdgAppHandler for PickerApp {
                 } else if hovered {
                     theme.bg_panel
                 } else {
-                    theme.bg_surface
+                    theme.bg_widget
                 };
                 let fg_primary = if is_sel {
                     theme.bg_window
@@ -310,7 +310,7 @@ impl XdgAppHandler for PickerApp {
                     theme.text_secondary
                 };
 
-                RectWidget::filled(visible_r, bg).draw(canvas, theme);
+                RectWidget::new(visible_r, bg).draw(canvas, theme);
 
                 let (primary, secondary): (&str, &str) = match self.tab {
                     PickerTab::Windows => {
@@ -414,5 +414,6 @@ pub fn run_picker_dialog(req: PickerRequest) -> Option<CaptureTarget> {
         eprintln!("rx-portal: picker Wayland error: {err}");
         return None;
     }
-    result.borrow_mut().take()
+    let picked = result.borrow_mut().take();
+    picked
 }

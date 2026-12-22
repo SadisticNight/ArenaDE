@@ -74,11 +74,13 @@ pub fn build_streams_result(
     height: u32,
 ) -> HashMap<String, OwnedValue> {
     let mut props: HashMap<String, OwnedValue> = HashMap::new();
-    props.insert("source_type".to_string(), Value::from(source_type).into());
+    props.insert("source_type".to_string(), OwnedValue::from(source_type));
     if width > 0 && height > 0 {
         let w = clamp_dim_i32(width);
         let h = clamp_dim_i32(height);
-        props.insert("size".to_string(), Value::from((w, h)).into());
+        if let Ok(val) = OwnedValue::try_from(Value::from((w, h))) {
+            props.insert("size".to_string(), val);
+        }
     }
     let streams: Vec<(u32, HashMap<String, OwnedValue>)> = vec![(node_id, props)];
     let mut results = HashMap::new();
