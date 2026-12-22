@@ -31,9 +31,9 @@ install -m755 "${TMP_DIR}/arenade-linux-x86_64" "${BIN_DIR}/arenade"
 ln -fT "${BIN_DIR}/arenade" "${BIN_DIR}/rx-panel"
 ln -fT "${BIN_DIR}/arenade" "${BIN_DIR}/rx-shot"
 
-for bin in rx-power rx-net rx-leave rx-polkit rx-runner rx-notify rx-session rx-audio rx-fm rx-image rx-config rx-bg rx-lock rx-display rx-clip rx-material rx-menu rx-mount rx-settings rx-sudo rx-tasks rx-askpass rx-install rx-globalkeys rx-about rx-calc rx-admin-time rx-admin-user rx-daemon rx-terminal rx-snap; do
+for bin in rx-power rx-net rx-leave rx-polkit rx-runner rx-notify rx-session rx-audio rx-fm rx-image rx-config rx-bg rx-lock rx-display rx-clip rx-material rx-menu rx-mount rx-settings rx-sudo rx-tasks rx-askpass rx-install rx-globalkeys rx-about rx-calc rx-admin-time rx-admin-user rx-daemon rx-terminal rx-snap rx-portal; do
     ln -sf arenade "${BIN_DIR}/${bin}"
 done
 
-"${BIN_DIR}/arenade" --self-test
+"${BIN_DIR}/rx-terminal" --self-test
 ls -lh "${BIN_DIR}/arenade"

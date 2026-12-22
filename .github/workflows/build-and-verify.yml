@@ -120,7 +120,7 @@ jobs:
       - name: Build release binary & self-test
         run: |
           cargo build --workspace --release
-          ./target/release/arenade --self-test
+          ./target/release/arenade rx-terminal --self-test
           mkdir -p dist-ci
           cp ./target/release/arenade dist-ci/arenade-linux-x86_64
           chmod 755 dist-ci/arenade-linux-x86_64
