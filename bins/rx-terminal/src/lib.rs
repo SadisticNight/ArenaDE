@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![recursion_limit = "512"]
 
 //! Multi-tab, split-pane Wayland terminal with QTerminal-style chrome and Kitty defaults.
 //! PTY I/O and VT parsing stay outside painting.

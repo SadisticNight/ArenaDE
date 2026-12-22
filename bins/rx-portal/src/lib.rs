@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![recursion_limit = "512"]
 
 //! `rx-portal`: Native `xdg-desktop-portal` ScreenCast backend for ArenaDE on Wayland.
 //!

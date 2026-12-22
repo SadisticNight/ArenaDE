@@ -179,15 +179,10 @@ pub fn checked_pipewire_copy_len(
         return (0, 0);
     }
     let row_stride = (width as usize) * 4;
-    let max_dst_rows = dst_len / row_stride;
-    let max_src_rows = src_len / row_stride;
-    let mut rows = height as usize;
-    if max_dst_rows < rows {
-        rows = max_dst_rows;
-    }
-    if max_src_rows < rows {
-        rows = max_src_rows;
-    }
+    let cap = if dst_len < src_len { dst_len } else { src_len };
+    let max_rows = cap / row_stride;
+    let h = height as usize;
+    let rows = if max_rows < h { max_rows } else { h };
     (row_stride, rows * row_stride)
 }
 
