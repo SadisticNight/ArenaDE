@@ -272,9 +272,9 @@ mod tests {
     fn default_toml_roundtrips_cleanly() {
         let cfg = ArenaConfig::parse_toml(ArenaConfig::default_toml());
         assert_eq!(cfg.panel_height, 48);
-        assert_eq!(cfg.theme.accent.r, 0x00);
-        assert_eq!(cfg.theme.accent.g, 0x54);
-        assert_eq!(cfg.theme.accent.b, 0xA7);
+        assert_eq!(cfg.theme.accent.r, 0xED);
+        assert_eq!(cfg.theme.accent.g, 0x91);
+        assert_eq!(cfg.theme.accent.b, 0xAA);
         assert_eq!(cfg.terminal_cmd.as_str(), "rx-terminal");
     }
 }
