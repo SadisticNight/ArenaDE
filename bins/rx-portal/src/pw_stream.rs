@@ -244,7 +244,7 @@ pub fn start_pipewire_stream(
             let node_tx_cell = RefCell::new(Some(node_tx));
 
             let _listener = match stream
-                .add_local_listener()
+                .add_local_listener::<()>()
                 .state_changed(move |stream, _user_data, _old, new| {
                     let node_id = stream.node_id();
                     if node_id != pw::constants::ID_ANY {
