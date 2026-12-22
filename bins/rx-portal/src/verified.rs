@@ -137,10 +137,10 @@ pub fn checked_capture_layout(
         res is Some ==> (
             width > 0
                 && height > 0
-                && res->0.0 == (width as usize) * 4
-                && res->0.1 == res->0.0 * (height as usize)
-                && res->0.1 <= max_bytes
-                && (stride as usize) >= res->0.0
+                && (res->0).0 == (width as usize) * 4
+                && (res->0).1 == (res->0).0 * (height as usize)
+                && (res->0).1 <= max_bytes
+                && (stride as usize) >= (res->0).0
                 && (stride as usize) * (height as usize) <= src_len
         ),
 {
