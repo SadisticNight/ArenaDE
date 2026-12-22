@@ -2258,6 +2258,7 @@ impl SettingsApp {
             "system-lock-screen",
             "applications-other",
             "preferences-system",
+            "internet-web-browser",
         ];
         let order = APPEARANCE_ORDER;
         let viewport = UiRect::new(rest.x, rest.y + 6.0, rest.w, (rest.h - 8.0).max(1.0));
@@ -2300,7 +2301,7 @@ impl SettingsApp {
                 RectWidget::bordered(icon, theme.bg_hover, theme.border).draw(canvas, theme);
                 canvas.draw_text_aligned(
                     text,
-                    ["P", "G", "I", "Aa", "F", "C", "T", "A", "B", "M", "M"][idx],
+                    ["P", "G", "I", "Aa", "F", "C", "T", "A", "B", "M", "M", "N"][idx],
                     icon,
                     theme.text_primary,
                     16.0,
@@ -8868,7 +8869,7 @@ mod tests {
         let mut canvas = SurfaceCanvas::new(WIN_W, WIN_H).unwrap();
         let mut text = TextEngine::new();
         let mut input = InputState::new();
-        input.pointer_pos = (80.0, 132.0);
+        input.pointer_pos = (560.0, 132.0);
         input.pointer_just_released = true;
         assert!(arena.scope(|bump| app.frame(
             &mut canvas,
@@ -9306,7 +9307,7 @@ mod tests {
         let mut text = TextEngine::new();
         let theme = Theme::lxqt_dark();
         let mut input = InputState::new();
-        input.pointer_pos = (70.0, 560.0);
+        input.pointer_pos = (70.0, 536.0);
         input.pointer_just_released = true;
         assert!(arena.scope(|bump| app.frame(&mut canvas, &mut text, &input, &theme, bump)));
         assert_eq!(app.appearance_tab, 7);
