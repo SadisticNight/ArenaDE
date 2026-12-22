@@ -201,14 +201,14 @@ pub fn start_pipewire_stream(
                     return;
                 }
             };
-            let context = match pw::context::ContextBox::new(mainloop.loop_(), None) {
+            let context = match pw::context::ContextRc::new(&mainloop, None) {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = node_tx.send(Err(format!("PipeWire Context failed: {e}")));
                     return;
                 }
             };
-            let core = match context.connect(None) {
+            let core = match context.connect_rc(None) {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = node_tx.send(Err(format!("PipeWire connect failed: {e}")));
@@ -216,8 +216,8 @@ pub fn start_pipewire_stream(
                 }
             };
 
-            let stream = match pw::stream::StreamBox::new(
-                &core,
+            let stream = match pw::stream::StreamRc::new(
+                core,
                 "arenade-screencast",
                 pw::properties::properties! {
                     *pw::keys::MEDIA_TYPE => "Video",
@@ -313,8 +313,7 @@ pub fn start_pipewire_stream(
                 })
                 .ok();
 
-            let stream_rc = Rc::new(stream);
-            let stream_cmd = Rc::clone(&stream_rc);
+            let stream_cmd = stream.clone();
             let shared_cmd = Rc::clone(&shared);
             let mainloop_quit = mainloop.clone();
             let on_closed_cell = RefCell::new(Some(on_closed));
