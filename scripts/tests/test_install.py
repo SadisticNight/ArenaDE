@@ -192,7 +192,7 @@ shutil.copy2(root / 'fixture-binary', root / 'target/release/arenade')
     def test_dependencies_match_selected_compositor(self):
         script = str(self.repo / "scripts/install-deps.sh")
         for choice, expected, unwanted in (
-                ("auto", "labwc kwin-wayland breeze", None),
+                ("auto", "labwc xdg-desktop-portal-wlr slurp kwin-wayland breeze xdg-desktop-portal-kde", None),
                 ("kwin_wayland", "kwin-wayland breeze", " labwc")):
             (self.base / "calls").unlink(missing_ok=True)
             result = subprocess.run([script, choice], env=self.env, capture_output=True, text=True)
