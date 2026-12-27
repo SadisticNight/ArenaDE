@@ -383,11 +383,6 @@ fn execute_power_action(action: PowerAction) {
     let _ = Command::new("systemctl").arg(arg).spawn();
 }
 
-/// Convierte un keycode estándar de Linux evdev a carácter Unicode según el layout configurado.
-pub fn evdev_to_char(code: u32, shift: bool, caps: bool) -> Option<char> {
-    evdev_to_char_for_layout(code, shift, caps, false, KeyboardLayout::Us)
-}
-
 /// Convierte un keycode Linux evdev a carácter Unicode según layout, Shift, Caps Lock y AltGr.
 pub fn evdev_to_char_for_layout(
     code: u32,
@@ -680,10 +675,22 @@ mod tests {
 
     #[test]
     fn evdev_maps_letters_and_shift() {
-        assert_eq!(evdev_to_char(30, false, false), Some('a'));
-        assert_eq!(evdev_to_char(30, true, false), Some('A'));
-        assert_eq!(evdev_to_char(2, true, false), Some('!'));
-        assert_eq!(evdev_to_char(57, false, false), Some(' '));
+        assert_eq!(
+            evdev_to_char_for_layout(30, false, false, false, KeyboardLayout::Us),
+            Some('a')
+        );
+        assert_eq!(
+            evdev_to_char_for_layout(30, true, false, false, KeyboardLayout::Us),
+            Some('A')
+        );
+        assert_eq!(
+            evdev_to_char_for_layout(2, true, false, false, KeyboardLayout::Us),
+            Some('!')
+        );
+        assert_eq!(
+            evdev_to_char_for_layout(57, false, false, false, KeyboardLayout::Us),
+            Some(' ')
+        );
     }
 
     #[test]
