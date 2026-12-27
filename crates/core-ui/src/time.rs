@@ -65,7 +65,7 @@ impl LocalTimezone {
     /// Parses a TZif v1/v2/v3/v4 binary buffer.
     pub fn from_tzif_bytes(data: &[u8]) -> Option<Self> {
         let h1 = parse_tzif_header(data, 0)?;
-        if matches!(h1.version, b'2' | b'3' | b'4') {
+        if matches!(h1.version, b'2'..=b'4') {
             let v1_body_len = (h1.timecnt * 4)
                 .checked_add(h1.timecnt)?
                 .checked_add(h1.typecnt * 6)?
