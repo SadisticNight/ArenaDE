@@ -14,6 +14,10 @@ use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_output, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{event_created_child, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+use wayland_protocols::wp::viewporter::client::{
+    wp_viewport::{self, WpViewport},
+    wp_viewporter::{self, WpViewporter},
+};
 use wayland_protocols_wlr::gamma_control::v1::client::{
     zwlr_gamma_control_manager_v1::{self, ZwlrGammaControlManagerV1},
     zwlr_gamma_control_v1::{self, ZwlrGammaControlV1},
@@ -156,6 +160,7 @@ pub fn compute_overlay_argb(
 struct OverlaySurface {
     surface: wl_surface::WlSurface,
     layer_surface: ZwlrLayerSurfaceV1,
+    viewport: Option<WpViewport>,
     width: u32,
     height: u32,
     configured: bool,
@@ -171,12 +176,16 @@ impl OverlaySurface {
         if let Some(pool) = self.pool {
             pool.destroy();
         }
+        if let Some(vp) = self.viewport {
+            vp.destroy();
+        }
         self.layer_surface.destroy();
         self.surface.destroy();
     }
 }
 
 struct GammaOutput {
+    global_name: u32,
     output: wl_output::WlOutput,
     control: Option<ZwlrGammaControlV1>,
     gamma_size: Option<u32>,
@@ -189,6 +198,7 @@ struct GammaDispatchState {
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     layer_shell: Option<ZwlrLayerShellV1>,
+    viewporter: Option<WpViewporter>,
     outputs: Vec<GammaOutput>,
 }
 
@@ -201,41 +211,68 @@ impl Dispatch<wl_registry::WlRegistry, ()> for GammaDispatchState {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global {
-            name,
-            interface,
-            version,
-        } = event
-        {
-            if interface == ZwlrGammaControlManagerV1::interface().name {
-                let mgr =
-                    registry.bind::<ZwlrGammaControlManagerV1, _, _>(name, version.min(1), qh, ());
-                state.manager = Some(mgr);
-            } else if interface == wl_compositor::WlCompositor::interface().name {
-                let comp = registry.bind::<wl_compositor::WlCompositor, _, _>(
-                    name,
-                    version.min(6),
-                    qh,
-                    (),
-                );
-                state.compositor = Some(comp);
-            } else if interface == wl_shm::WlShm::interface().name {
-                let shm = registry.bind::<wl_shm::WlShm, _, _>(name, version.min(1), qh, ());
-                state.shm = Some(shm);
-            } else if interface == ZwlrLayerShellV1::interface().name {
-                let shell = registry.bind::<ZwlrLayerShellV1, _, _>(name, version.min(4), qh, ());
-                state.layer_shell = Some(shell);
-            } else if interface == wl_output::WlOutput::interface().name {
-                let output =
-                    registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, ());
-                state.outputs.push(GammaOutput {
-                    output,
-                    control: None,
-                    gamma_size: None,
-                    failed: false,
-                    overlay: None,
-                });
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } => {
+                if interface == ZwlrGammaControlManagerV1::interface().name {
+                    let mgr = registry.bind::<ZwlrGammaControlManagerV1, _, _>(
+                        name,
+                        version.min(1),
+                        qh,
+                        (),
+                    );
+                    state.manager = Some(mgr);
+                } else if interface == wl_compositor::WlCompositor::interface().name {
+                    let comp = registry.bind::<wl_compositor::WlCompositor, _, _>(
+                        name,
+                        version.min(6),
+                        qh,
+                        (),
+                    );
+                    state.compositor = Some(comp);
+                } else if interface == wl_shm::WlShm::interface().name {
+                    let shm = registry.bind::<wl_shm::WlShm, _, _>(name, version.min(1), qh, ());
+                    state.shm = Some(shm);
+                } else if interface == ZwlrLayerShellV1::interface().name {
+                    let shell =
+                        registry.bind::<ZwlrLayerShellV1, _, _>(name, version.min(4), qh, ());
+                    state.layer_shell = Some(shell);
+                } else if interface == WpViewporter::interface().name {
+                    let vp = registry.bind::<WpViewporter, _, _>(name, version.min(1), qh, ());
+                    state.viewporter = Some(vp);
+                } else if interface == wl_output::WlOutput::interface().name
+                    && !state.outputs.iter().any(|o| o.global_name == name)
+                {
+                    let output =
+                        registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, ());
+                    state.outputs.push(GammaOutput {
+                        global_name: name,
+                        output,
+                        control: None,
+                        gamma_size: None,
+                        failed: false,
+                        overlay: None,
+                    });
+                }
             }
+            wl_registry::Event::GlobalRemove { name } => {
+                if let Some(pos) = state.outputs.iter().position(|o| o.global_name == name) {
+                    let mut entry = state.outputs.remove(pos);
+                    if let Some(ov) = entry.overlay.take() {
+                        ov.destroy();
+                    }
+                    if let Some(ctrl) = entry.control.take() {
+                        ctrl.destroy();
+                    }
+                    if entry.output.version() >= 3 {
+                        entry.output.release();
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -336,16 +373,44 @@ impl Dispatch<ZwlrLayerShellV1, ()> for GammaDispatchState {
     }
 }
 
-impl Dispatch<ZwlrLayerSurfaceV1, usize> for GammaDispatchState {
+impl Dispatch<WpViewporter, ()> for GammaDispatchState {
+    fn event(
+        _: &mut Self,
+        _: &WpViewporter,
+        _: wp_viewporter::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WpViewport, ()> for GammaDispatchState {
+    fn event(
+        _: &mut Self,
+        _: &WpViewport,
+        _: wp_viewport::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, u32> for GammaDispatchState {
     fn event(
         state: &mut Self,
         layer_surface: &ZwlrLayerSurfaceV1,
         event: zwlr_layer_surface_v1::Event,
-        idx: &usize,
+        global_name: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(entry) = state.outputs.get_mut(*idx) else {
+        let Some(entry) = state
+            .outputs
+            .iter_mut()
+            .find(|o| o.global_name == *global_name)
+        else {
             return;
         };
         let Some(overlay) = entry.overlay.as_mut() else {
@@ -384,16 +449,20 @@ impl Dispatch<ZwlrGammaControlManagerV1, ()> for GammaDispatchState {
     }
 }
 
-impl Dispatch<ZwlrGammaControlV1, usize> for GammaDispatchState {
+impl Dispatch<ZwlrGammaControlV1, u32> for GammaDispatchState {
     fn event(
         state: &mut Self,
         _: &ZwlrGammaControlV1,
         event: zwlr_gamma_control_v1::Event,
-        idx: &usize,
+        global_name: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(entry) = state.outputs.get_mut(*idx) else {
+        let Some(entry) = state
+            .outputs
+            .iter_mut()
+            .find(|o| o.global_name == *global_name)
+        else {
             return;
         };
         match event {
@@ -417,6 +486,7 @@ impl Dispatch<ZwlrGammaControlV1, usize> for GammaDispatchState {
 pub struct WlrGammaState {
     conn: Connection,
     queue: EventQueue<GammaDispatchState>,
+    _registry: wl_registry::WlRegistry,
     state: GammaDispatchState,
     gamma_unsupported: bool,
 }
@@ -430,12 +500,13 @@ impl WlrGammaState {
         let display = conn.display();
         let mut queue = conn.new_event_queue::<GammaDispatchState>();
         let qh = queue.handle();
-        let _registry = display.get_registry(&qh, ());
+        let registry = display.get_registry(&qh, ());
         let mut state = GammaDispatchState {
             manager: None,
             compositor: None,
             shm: None,
             layer_shell: None,
+            viewporter: None,
             outputs: Vec::new(),
         };
         queue.roundtrip(&mut state).ok()?;
@@ -449,6 +520,7 @@ impl WlrGammaState {
         Some(Self {
             conn,
             queue,
+            _registry: registry,
             state,
             gamma_unsupported,
         })
@@ -482,10 +554,10 @@ impl WlrGammaState {
             return false;
         };
         let qh = self.queue.handle();
-        for (idx, entry) in self.state.outputs.iter_mut().enumerate() {
+        for entry in &mut self.state.outputs {
             if entry.control.is_none() && !entry.failed {
                 entry.gamma_size = None;
-                let ctrl = manager.get_gamma_control(&entry.output, &qh, idx);
+                let ctrl = manager.get_gamma_control(&entry.output, &qh, entry.global_name);
                 entry.control = Some(ctrl);
             }
         }
@@ -531,7 +603,7 @@ impl WlrGammaState {
             return false;
         };
         let qh = self.queue.handle();
-        for (idx, entry) in self.state.outputs.iter_mut().enumerate() {
+        for entry in &mut self.state.outputs {
             if entry.overlay.is_none() {
                 let surface = compositor.create_surface(&qh, ());
                 let empty_region = compositor.create_region(&qh, ());
@@ -544,17 +616,23 @@ impl WlrGammaState {
                     Layer::Overlay,
                     "arenade-display-tint".to_string(),
                     &qh,
-                    idx,
+                    entry.global_name,
                 );
                 layer_surface
                     .set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
                 layer_surface.set_exclusive_zone(-1);
                 layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
+                let viewport = self
+                    .state
+                    .viewporter
+                    .as_ref()
+                    .map(|vp| vp.get_viewport(&surface, &qh, ()));
                 surface.commit();
 
                 entry.overlay = Some(OverlaySurface {
                     surface,
                     layer_surface,
+                    viewport,
                     width: 0,
                     height: 0,
                     configured: false,
@@ -589,6 +667,31 @@ impl WlrGammaState {
                 continue;
             };
             if !ov.configured || ov.width == 0 || ov.height == 0 {
+                continue;
+            }
+            if let Some(vp) = &ov.viewport {
+                let Ok(mut file) = tempfile::tempfile() else {
+                    continue;
+                };
+                if file.write_all(&px).is_err() || file.flush().is_err() {
+                    continue;
+                }
+                if let Some(old_buf) = ov.buffer.take() {
+                    old_buf.destroy();
+                }
+                if let Some(old_pool) = ov.pool.take() {
+                    old_pool.destroy();
+                }
+                let pool = shm.create_pool(file.as_fd(), 4, &qh, ());
+                let buffer =
+                    pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Argb8888, &qh, ());
+                vp.set_destination(ov.width as i32, ov.height as i32);
+                ov.surface.attach(Some(&buffer), 0, 0);
+                ov.surface.damage_buffer(0, 0, 1, 1);
+                ov.surface.commit();
+                ov.pool = Some(pool);
+                ov.buffer = Some(buffer);
+                any = true;
                 continue;
             }
             let stride = ov.width.saturating_mul(4);
@@ -642,6 +745,9 @@ impl WlrGammaState {
     /// active outputs. Uses hardware `zwlr_gamma_control_v1` first and falls
     /// back to a click-through `Layer::Overlay` tint on `vmwgfx`/virtual GPUs.
     pub fn apply(&mut self, brightness_pct: u8, night_light: bool, color_filter: bool) -> bool {
+        if self.queue.roundtrip(&mut self.state).is_err() {
+            return false;
+        }
         let Some(pixel) = compute_overlay_argb(brightness_pct, night_light, color_filter) else {
             self.clear_gamma();
             self.clear_overlays();
@@ -649,6 +755,9 @@ impl WlrGammaState {
             let _ = self.conn.flush();
             return true;
         };
+        if self.state.outputs.is_empty() {
+            return false;
+        }
 
         if !self.gamma_unsupported {
             if self.try_apply_gamma(brightness_pct, night_light, color_filter) {

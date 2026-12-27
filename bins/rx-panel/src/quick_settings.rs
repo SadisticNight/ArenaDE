@@ -451,6 +451,11 @@ impl QuickSettings {
                 }
             }
         }
+        if self.queued_actions == 0 {
+            if let Some(pct) = self.pending_slider[0].take() {
+                self.send(Action::Brightness(pct));
+            }
+        }
         if self.audio_queued == 0 {
             if let Some(pct) = self.pending_slider[1].take() {
                 self.send(Action::Volume(pct));
@@ -1078,16 +1083,25 @@ impl QuickSettings {
                 self.snapshot.muted = false;
             }
             self.pending_slider[index] = Some(pct);
-            if index == 1 && self.audio_queued == 0 {
+            if index == 0 && self.queued_actions == 0 {
+                self.pending_slider[0] = None;
+                self.send(Action::Brightness(pct));
+            } else if index == 1 && self.audio_queued == 0 {
                 self.pending_slider[1] = None;
                 self.send(Action::Volume(pct));
             }
         }
-        if (input.pointer_just_released
-            || (self.focus == 13 + index && (input.key_left || input.key_right)))
-            && value.is_some()
-            && (index == 0 || self.audio_queued == 0)
-        {
+        let flush_slider = if index == 0 {
+            (input.pointer_just_released
+                || !self.dragging[0]
+                || (self.focus == 13 && (input.key_left || input.key_right)))
+                && self.queued_actions == 0
+        } else {
+            (input.pointer_just_released
+                || (self.focus == 14 && (input.key_left || input.key_right)))
+                && self.audio_queued == 0
+        };
+        if flush_slider && value.is_some() {
             if let Some(pct) = self.pending_slider[index].take() {
                 self.send(if index == 0 {
                     Action::Brightness(pct)
@@ -1787,11 +1801,24 @@ impl WorkerBackend {
         }
     }
     fn apply_gamma(&mut self) -> bool {
-        let Some(gamma) = &mut self.gamma else {
-            return false;
-        };
-        gamma.apply(self.sw_brightness, self.night_light, self.color_filter)
+        if self.gamma.is_none() {
+            self.gamma = WlrGammaState::connect();
+        }
+        if self
+            .gamma
+            .as_mut()
+            .is_some_and(|g| g.apply(self.sw_brightness, self.night_light, self.color_filter))
+        {
+            return true;
+        }
+        self.gamma = WlrGammaState::connect();
+        self.gamma
+            .as_mut()
+            .is_some_and(|g| g.apply(self.sw_brightness, self.night_light, self.color_filter))
     }
+}
+fn refresh_brightness(backend: &WorkerBackend, s: &mut Snapshot) {
+    refresh_brightness(backend, &mut s);
 }
 fn read_snapshot(backend: &WorkerBackend, page: Page, previous: &Snapshot) -> Snapshot {
     let wired = output("nmcli", &["-t", "-f", "TYPE,STATE", "device"])
@@ -1931,15 +1958,7 @@ fn read_snapshot(backend: &WorkerBackend, page: Page, previous: &Snapshot) -> Sn
             }
         }
     }
-    s.has_hw_backlight = false;
-    s.brightness = None;
-    if let Some(hw) = read_hw_backlight() {
-        s.has_hw_backlight = true;
-        s.brightness = Some(hw);
-    } else if backend.gamma.is_some() {
-        s.has_hw_backlight = false;
-        s.brightness = Some(backend.sw_brightness);
-    }
+    refresh_brightness(backend, &mut s);
     s.battery = InlineStr::from_str_truncate("Sin batería");
     if let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") {
         for entry in entries.flatten() {
@@ -2438,7 +2457,13 @@ fn worker(
         }
         let result = perform(action, &current, &mut backend);
         // Launch-only actions do not change the controls and need no hardware rescan.
-        if !matches!(action, Action::Settings(_) | Action::Effects | Action::Cast) {
+        if matches!(action, Action::Brightness(_)) {
+            refresh_brightness(&backend, &mut current);
+            initialized = true;
+        } else if matches!(action, Action::Night(_)) && backend.gamma.is_some() {
+            current.night = backend.night_light;
+            initialized = true;
+        } else if !matches!(action, Action::Settings(_) | Action::Effects | Action::Cast) {
             current = read_snapshot(&backend, page, &current);
             initialized = true;
         }
@@ -2777,6 +2802,76 @@ mod tests {
         ));
         assert!(!ui.tick(true));
         assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn brightness_drag_sends_live_coalesces_and_flushes_on_leave() {
+        let mut ui = sample();
+        let (tx, requests) = mpsc::sync_channel(8);
+        let (updates, rx) = mpsc::sync_channel(1);
+        ui.tx = Some(tx);
+        ui.rx = Some(rx);
+        let mut arena = CycleArena::new();
+        let mut canvas = SurfaceCanvas::new(WIDTH, HEIGHT).unwrap();
+        let mut text = TextEngine::new();
+        let mut cache = IconCache::new("Adwaita");
+        let theme = Theme::lxqt_dark();
+
+        // 1. Initial drag sends Action::Brightness immediately when queued_actions == 0.
+        let mut input = InputState::new();
+        input.pointer_pos = (100.0, 250.0);
+        input.pointer_pressed = true;
+        input.pointer_just_pressed = true;
+        arena.scope(|b| ui.draw(&mut canvas, &mut text, &mut cache, &input, &theme, b));
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(WorkerRequest {
+                action: Action::Brightness(_),
+                ..
+            })
+        ));
+        assert_eq!(ui.queued_actions, 1);
+        assert!(ui.pending_slider[0].is_none());
+
+        // 2. Dragging while queued_actions > 0 stores pending_slider[0] and flushes in tick().
+        input.pointer_just_pressed = false;
+        input.pointer_pos = (200.0, 250.0);
+        arena.scope(|b| ui.draw(&mut canvas, &mut text, &mut cache, &input, &theme, b));
+        let target = ui.snapshot.brightness;
+        assert!(requests.try_recv().is_err());
+        assert_eq!(ui.pending_slider[0], target);
+
+        updates.send(ui.snapshot).unwrap();
+        ui.tick(false);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(WorkerRequest {
+                action: Action::Brightness(pct),
+                ..
+            }) if Some(pct) == target
+        ));
+        assert!(ui.pending_slider[0].is_none());
+
+        // 3. Pointer leave while dragging (pointer_pressed=false, pointer_just_released=false)
+        //    must still flush a pending value once queued_actions drops to 0.
+        input.pointer_pos = (150.0, 250.0);
+        arena.scope(|b| ui.draw(&mut canvas, &mut text, &mut cache, &input, &theme, b));
+        let leave_target = ui.snapshot.brightness;
+        assert_eq!(ui.pending_slider[0], leave_target);
+        updates.send(ui.snapshot).unwrap();
+        ui.tick(false);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(WorkerRequest {
+                action: Action::Brightness(pct),
+                ..
+            }) if Some(pct) == leave_target
+        ));
+        // Now simulate pointer Leave without pointer_just_released.
+        input = InputState::new();
+        input.pointer_pos = (f32::NAN, f32::NAN);
+        arena.scope(|b| ui.draw(&mut canvas, &mut text, &mut cache, &input, &theme, b));
+        assert!(!ui.dragging[0]);
     }
 
     #[test]
