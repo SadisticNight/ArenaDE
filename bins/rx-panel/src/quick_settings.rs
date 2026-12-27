@@ -1818,7 +1818,15 @@ impl WorkerBackend {
     }
 }
 fn refresh_brightness(backend: &WorkerBackend, s: &mut Snapshot) {
-    refresh_brightness(backend, &mut s);
+    s.has_hw_backlight = false;
+    s.brightness = None;
+    if let Some(hw) = read_hw_backlight() {
+        s.has_hw_backlight = true;
+        s.brightness = Some(hw);
+    } else if backend.gamma.is_some() {
+        s.has_hw_backlight = false;
+        s.brightness = Some(backend.sw_brightness);
+    }
 }
 fn read_snapshot(backend: &WorkerBackend, page: Page, previous: &Snapshot) -> Snapshot {
     let wired = output("nmcli", &["-t", "-f", "TYPE,STATE", "device"])
