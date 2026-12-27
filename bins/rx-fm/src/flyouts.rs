@@ -72,29 +72,6 @@ fn spawn_terminal_in(dir: PathBuf) {
     });
 }
 
-#[cfg(test)]
-mod terminal_tests {
-    use super::*;
-
-    #[test]
-    fn native_terminal_preserves_directory_with_spaces() {
-        let dir = Path::new("/tmp/ArenaDE carpeta con espacios");
-        let command = terminal_command_in(dir);
-        let args: Vec<_> = command.get_args().collect();
-        assert_eq!(command.get_current_dir(), Some(dir));
-        assert_eq!(
-            &args[args.len() - 2..],
-            [std::ffi::OsStr::new("--directory"), dir.as_os_str()]
-        );
-        let program = Path::new(command.get_program());
-        assert!(program.is_absolute());
-        assert!(
-            program.file_name() == Some(std::ffi::OsStr::new("rx-terminal"))
-                || args.first() == Some(&std::ffi::OsStr::new("rx-terminal"))
-        );
-    }
-}
-
 fn draw_popup_surface(canvas: &mut SurfaceCanvas, rect: UiRect, palette: &FmPalette) {
     core_ui::draw_fluent_popup_surface_with_colors(
         canvas,
@@ -5121,6 +5098,29 @@ impl FmApp {
             11.0,
             15.0,
             TextAlign::Right,
+        );
+    }
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+
+    #[test]
+    fn native_terminal_preserves_directory_with_spaces() {
+        let dir = Path::new("/tmp/ArenaDE carpeta con espacios");
+        let command = terminal_command_in(dir);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(command.get_current_dir(), Some(dir));
+        assert_eq!(
+            &args[args.len() - 2..],
+            [std::ffi::OsStr::new("--directory"), dir.as_os_str()]
+        );
+        let program = Path::new(command.get_program());
+        assert!(program.is_absolute());
+        assert!(
+            program.file_name() == Some(std::ffi::OsStr::new("rx-terminal"))
+                || args.first() == Some(&std::ffi::OsStr::new("rx-terminal"))
         );
     }
 }
