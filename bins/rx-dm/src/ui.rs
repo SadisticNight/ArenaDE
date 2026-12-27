@@ -136,6 +136,10 @@ impl GreeterUi {
         self.config.show_prompt_on_start
     }
 
+    pub fn keyboard_layout(&self) -> &str {
+        self.config.keyboard_layout.as_str()
+    }
+
     pub fn refresh_clock(&mut self) -> bool {
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)

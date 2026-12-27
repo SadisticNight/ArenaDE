@@ -471,12 +471,21 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandState {
                 state.session.reset_held_keys();
                 for &bytes in keys.as_chunks::<4>().0 {
                     let key = u32::from_ne_bytes(bytes);
-                    if matches!(key, 29 | 42 | 54 | 97) {
+                    if matches!(key, 29 | 42 | 54 | 97 | 100) {
                         state.session.handle_evdev_key(key, true);
                     }
                 }
             }
             wl_keyboard::Event::Leave { .. } => state.session.reset_held_keys(),
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_locked,
+                ..
+            } => {
+                state
+                    .session
+                    .sync_wayland_modifiers(mods_depressed, mods_locked);
+            }
             wl_keyboard::Event::Key {
                 key,
                 state: WEnum::Value(key_state),

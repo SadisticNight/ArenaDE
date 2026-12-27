@@ -406,10 +406,40 @@ impl Default for KruelConfig {
     }
 }
 
+fn detect_system_keyboard_layout() -> Option<String> {
+    if let Ok(layout) = env::var("XKB_DEFAULT_LAYOUT") {
+        let first = layout.split(',').next().unwrap_or("").trim();
+        if !first.is_empty() {
+            return Some(first.to_string());
+        }
+    }
+    let content = fs::read_to_string("/etc/default/keyboard").ok()?;
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() == "XKBLAYOUT" {
+            let trimmed = val.trim().trim_matches('"').trim_matches('\'');
+            let first = trimmed.split(',').next().unwrap_or("").trim();
+            if !first.is_empty() {
+                return Some(first.to_string());
+            }
+        }
+    }
+    None
+}
+
 impl KruelConfig {
     /// Carga `~/.config/kruel-dm/kruel-dm.conf` o `/etc/kruel-dm/kruel-dm.conf`.
     pub fn load() -> Self {
         let mut cfg = Self::default();
+        if let Some(layout) = detect_system_keyboard_layout() {
+            cfg.keyboard_layout = layout;
+        }
         let candidates = [
             env::var_os("XDG_CONFIG_HOME")
                 .map(PathBuf::from)

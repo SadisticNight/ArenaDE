@@ -138,6 +138,12 @@ fn drain_x11_events(
             }
             Event::KeyPress(k) => {
                 let evdev = (k.detail as u32).saturating_sub(8);
+                session.sync_x11_modifiers(
+                    k.state.contains(KeyButMask::SHIFT),
+                    k.state.contains(KeyButMask::CONTROL),
+                    k.state.contains(KeyButMask::LOCK),
+                    k.state.contains(KeyButMask::MOD5),
+                );
                 match session.handle_key(evdev, true, k.state.contains(KeyButMask::CONTROL)) {
                     KeyAction::Unlocked => return Ok(true),
                     KeyAction::Redraw => *needs_redraw = true,
