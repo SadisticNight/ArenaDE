@@ -1,0 +1,847 @@
+[
+  {
+    "origen": "Captura de pantalla 2026-12-05 150331.png",
+    "destino": "01_Escritorio_y_barra/01_Vista_general/Captura de pantalla 2026-12-05 150331.png",
+    "sha256": "087b76857abd9d2febca6d47d7e26a51bf3703460405543a4270faa5c2858123"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 150339.png",
+    "destino": "01_Escritorio_y_barra/01_Vista_general/Captura de pantalla 2026-12-05 150339.png",
+    "sha256": "3df880ad5bcbd572c82f4fd0438f6168f0f3a2dd196e07516240ccff378766de"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 150638.png",
+    "destino": "02_Explorador_de_archivos/01_Inicio_y_acceso_rapido/Captura de pantalla 2026-12-05 150638.png",
+    "sha256": "d9a7e7acf4d454687d5d9efccdaa088ce6fc188a5aca059c1bc81d54c628e303"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 150704.png",
+    "destino": "02_Explorador_de_archivos/01_Inicio_y_acceso_rapido/Captura de pantalla 2026-12-05 150704.png",
+    "sha256": "d4c6d52e547c064b32e4ea908ee96b0bcd874fcfe9804d4cd8fedf8fa1ff4ba6"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 150835.png",
+    "destino": "04_Personalizacion/07_Configuracion_de_menus_contextuales/Captura de pantalla 2026-12-05 150835.png",
+    "sha256": "820e6aaa60fa14034207c4f2a36d8df982c0c771af15b9c0b63525919b92bd9a"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 150846.png",
+    "destino": "04_Personalizacion/07_Configuracion_de_menus_contextuales/Captura de pantalla 2026-12-05 150846.png",
+    "sha256": "2595e9acee436803f2590242285e4bcb86914154f315e7b4969ba86de39f5c40"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154046.png",
+    "destino": "03_Menus_y_lanzador/01_Acciones_de_aplicaciones/Captura de pantalla 2026-12-05 154046.png",
+    "sha256": "5b44c6fe60883e1566b7d5bc837beac201f97715b728a15effb78ab84f1e5efa"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154123.png",
+    "destino": "02_Explorador_de_archivos/01_Inicio_y_acceso_rapido/Captura de pantalla 2026-12-05 154123.png",
+    "sha256": "2c7a74b6a367164c1b90444ea4b4b1c8bf71a8909fb14d3ecf56217915983b1e"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154153.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 154153.png",
+    "sha256": "ec8f059e45d938b8a4d349ecd6ea9e98e52da4bf2941f9ac2b331c3dd62a9a06"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154217.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 154217.png",
+    "sha256": "0fbb60d841d8c01efbbb0f2a795c7fae6d92efc96c21b19c0d631d498a860ba6"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154240.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 154240.png",
+    "sha256": "bd034bb9b7f9db884cbc57ee17e9aa4ab636c40a175e7848b6700479783aefcf"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154310.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 154310.png",
+    "sha256": "3bacab0a9962184e504c79d9cd34d7f1967764b463bc50630aa4872dfc57ba3b"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154325.png",
+    "destino": "02_Explorador_de_archivos/01_Inicio_y_acceso_rapido/Captura de pantalla 2026-12-05 154325.png",
+    "sha256": "92443fda63df7c2a30063c5dbd8113e5cdcd0fb1448a7d8e7de62096a086f534"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154338.png",
+    "destino": "02_Explorador_de_archivos/03_Opciones_de_carpeta/Captura de pantalla 2026-12-05 154338.png",
+    "sha256": "c86aff2409b730b03371216b9081ceb580be926d51b2a2bc1cd5f2e6787d20a0"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154353.png",
+    "destino": "02_Explorador_de_archivos/03_Opciones_de_carpeta/Captura de pantalla 2026-12-05 154353.png",
+    "sha256": "34374439a83a7b5c8ff4de28b39adb2da6dab8246cfe8ec7517e8c2ad5e81908"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154409.png",
+    "destino": "02_Explorador_de_archivos/03_Opciones_de_carpeta/Captura de pantalla 2026-12-05 154409.png",
+    "sha256": "1bb168ef44e9ecbf4af340a73b3425908134316119d6ae144d2d538f9adf57bf"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154437.png",
+    "destino": "02_Explorador_de_archivos/03_Opciones_de_carpeta/Captura de pantalla 2026-12-05 154437.png",
+    "sha256": "6ed932d1170c284e42a37354aeaa26b49e4e9594c0ccdf7249d619c292b5029d"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154457.png",
+    "destino": "02_Explorador_de_archivos/03_Opciones_de_carpeta/Captura de pantalla 2026-12-05 154457.png",
+    "sha256": "3cfd920ec701f59d115767f65e896c43158ea8a3f66856a5d97c866933f1bad9"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154509.png",
+    "destino": "02_Explorador_de_archivos/03_Opciones_de_carpeta/Captura de pantalla 2026-12-05 154509.png",
+    "sha256": "31956bfa6b75b5306ef7071d407b2c897652dfa511aa97340ebd3c28559aacf9"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154518.png",
+    "destino": "02_Explorador_de_archivos/03_Opciones_de_carpeta/Captura de pantalla 2026-12-05 154518.png",
+    "sha256": "79d096b4119bec5c467e2a63da896d18046122cbd45fd81e6cb77bd95e538f16"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154552.png",
+    "destino": "02_Explorador_de_archivos/01_Inicio_y_acceso_rapido/Captura de pantalla 2026-12-05 154552.png",
+    "sha256": "966e1287c907ad59855a976901d80a369b697c64a3dcdcbf4c16904d128a12aa"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154632.png",
+    "destino": "02_Explorador_de_archivos/04_Vistas_orden_y_navegacion/Captura de pantalla 2026-12-05 154632.png",
+    "sha256": "e1806017a725b75532bec7b07985a54004d7c2c70b3a2023cdbf13bac295a94d"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154655.png",
+    "destino": "02_Explorador_de_archivos/04_Vistas_orden_y_navegacion/Captura de pantalla 2026-12-05 154655.png",
+    "sha256": "05c64dfdc71efd6e015ff328f1841ae57c8534951d52e1ecf015559da33e64d7"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154709.png",
+    "destino": "02_Explorador_de_archivos/04_Vistas_orden_y_navegacion/Captura de pantalla 2026-12-05 154709.png",
+    "sha256": "4267a211e10d10ff2e0f4f12f7dc4af84bc068a76ad3fc90aeb8f12b655d072d"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154721.png",
+    "destino": "02_Explorador_de_archivos/04_Vistas_orden_y_navegacion/Captura de pantalla 2026-12-05 154721.png",
+    "sha256": "ec91ba245a4ed2720950082ee6d3a90a1ab7e6f3278e1b78703bf3bd01f99b52"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154740.png",
+    "destino": "02_Explorador_de_archivos/04_Vistas_orden_y_navegacion/Captura de pantalla 2026-12-05 154740.png",
+    "sha256": "207152e9aabd5eb8121548fb9b03830fa5867094e84fd2944ebda3f0c811233d"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 154824.png",
+    "destino": "02_Explorador_de_archivos/04_Vistas_orden_y_navegacion/Captura de pantalla 2026-12-05 154824.png",
+    "sha256": "2ee8c3ad2d987d9031b58c58f3281153a704eebc3305ad09e3c3c788ab602ffd"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 162941.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 162941.png",
+    "sha256": "622b63844f3d1085563ad2e779ae13bd2ecffcb666128b6e5bfc924b39ba557f"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 162957.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 162957.png",
+    "sha256": "ef460aeaed95b5213b37b22abe8905a8971a10f6d2a2736b734e80798e56eaab"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163027.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 163027.png",
+    "sha256": "2cdef49794ab7d9ad8c5eaba3c841e7a1c95d3f1a4c320ea62e169e12191ec74"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163047.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 163047.png",
+    "sha256": "360ea5e2aa1b22f9a745bdc0369e8d8d7e0327d16ade432e39c036c7b7f64173"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163120.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 163120.png",
+    "sha256": "d50411db784d31d3dfe87362e8cb80bb5b2cb8fae5fb6cac348e48f5e3fa4639"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163136.png",
+    "destino": "02_Explorador_de_archivos/05_Abrir_con/Captura de pantalla 2026-12-05 163136.png",
+    "sha256": "dc1017b42ff6d1242c32d59ec49a5a56a21826bdafc423a5b74b2a9f430cd1dc"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163149.png",
+    "destino": "02_Explorador_de_archivos/05_Abrir_con/Captura de pantalla 2026-12-05 163149.png",
+    "sha256": "4c21ee21ea2411a68ef522cb79035b9bc0e043ff591c5c02c9ec4dd6ea3e76a7"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163204.png",
+    "destino": "02_Explorador_de_archivos/06_Dialogo_selector_de_archivos/Captura de pantalla 2026-12-05 163204.png",
+    "sha256": "c6e4c487ca7e60cd54c072ea6fdb3cec7b0d4bd3dade437a643131eff0645d4e"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163213.png",
+    "destino": "02_Explorador_de_archivos/06_Dialogo_selector_de_archivos/Captura de pantalla 2026-12-05 163213.png",
+    "sha256": "95d10170837e378813034d527b76f0be71c4a79ac4c6abd3685fa46ab14698ec"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163223.png",
+    "destino": "02_Explorador_de_archivos/06_Dialogo_selector_de_archivos/Captura de pantalla 2026-12-05 163223.png",
+    "sha256": "dae41c5ad622e97e078694437786af52d73e788c4226d08cf052292c972cb24c"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163230.png",
+    "destino": "02_Explorador_de_archivos/06_Dialogo_selector_de_archivos/Captura de pantalla 2026-12-05 163230.png",
+    "sha256": "f7e759916873f9f6effcc0c44d8814a0674291977c157a1b9e7dd6179b78f226"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163243.png",
+    "destino": "02_Explorador_de_archivos/06_Dialogo_selector_de_archivos/Captura de pantalla 2026-12-05 163243.png",
+    "sha256": "f4bd8436432843158b1eab9de9b18266f5e69fd3ea13e512a7cc70fabebdf1ad"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163254.png",
+    "destino": "02_Explorador_de_archivos/06_Dialogo_selector_de_archivos/Captura de pantalla 2026-12-05 163254.png",
+    "sha256": "74bc3a7f74523b45a93b3666e8acc514b122c3f517579a7ba4d91dad9663f083"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163316.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 163316.png",
+    "sha256": "8da2daa9fdd17855cebd574f13d0ad1c2039a80baccff2eaf469c83b1ee00727"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163351.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 163351.png",
+    "sha256": "17984b44f310f6246b4cce51eff8a0701a6ac300b4cdfa1c4cb48bb83028ed15"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163510.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 163510.png",
+    "sha256": "114629e98820034d00c6238a1f9c344c0686564d6cd8583d2ccc3d88752f52ad"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163519.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 163519.png",
+    "sha256": "f711f45116293a21ca8ba2aaaebe6e0def3c743d5fa555511fb18d1d4f8b40d4"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163538.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 163538.png",
+    "sha256": "5e4d4c831d0f78ad25564bdc97c494fd26239a44c2f4e1603c76087ed5e85636"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163610.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 163610.png",
+    "sha256": "a1e54c9863c0848b388da6c132f5eb7a333866296111ae46d205566c6c7862cb"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163627.png",
+    "destino": "99_Referencias_por_revisar/01_Recorte_sin_contexto/Captura de pantalla 2026-12-05 163627.png",
+    "sha256": "80ffe5fb7990cf7c1be355d8d2917aeeb42c56d2089019b04838e38db43b4f4a"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163630.png",
+    "destino": "04_Personalizacion/07_Configuracion_de_menus_contextuales/Captura de pantalla 2026-12-05 163630.png",
+    "sha256": "1e0780893d1c8e5ece7a09cdd1f5a21fd577e4a6a4feb0324fab382b5b1db049"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163703.png",
+    "destino": "04_Personalizacion/01_Vista_general/Captura de pantalla 2026-12-05 163703.png",
+    "sha256": "a26c7be60d728848be0ea750a368faf4aa631cedc5144c943337f7847444db71"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163721.png",
+    "destino": "04_Personalizacion/02_Fondo_de_escritorio/Captura de pantalla 2026-12-05 163721.png",
+    "sha256": "5416e9be40a1472fdbbb53183c8d90433e512fa1ed3a64830e4299924aace0d4"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163747.png",
+    "destino": "04_Personalizacion/02_Fondo_de_escritorio/Captura de pantalla 2026-12-05 163747.png",
+    "sha256": "08e359c3561f5a7bb3eb9e9f48223287b4f9f7fd213a3f28f75edfddfbb15cf3"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163813.png",
+    "destino": "04_Personalizacion/02_Fondo_de_escritorio/Captura de pantalla 2026-12-05 163813.png",
+    "sha256": "c44ff7b8b81dc92ac99589195bff21db4709acafd702f67ffb5270bf5eba8e9f"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163839.png",
+    "destino": "04_Personalizacion/03_Temas/Captura de pantalla 2026-12-05 163839.png",
+    "sha256": "2eae6418e8451b989e0305826d0c9849352577bbf302b0eb4ba412dcacd9d134"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163848.png",
+    "destino": "04_Personalizacion/03_Temas/Captura de pantalla 2026-12-05 163848.png",
+    "sha256": "8f773bd961c51c0acdc31a38f115f84756d45b150d54130a95a9ec60ea77efb6"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163905.png",
+    "destino": "04_Personalizacion/04_Colores_y_transparencias/Captura de pantalla 2026-12-05 163905.png",
+    "sha256": "66f2a96be52fb2b176ba5aa68843afa4326418768c5bcb8b27e6dcb5957a48f6"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163913.png",
+    "destino": "04_Personalizacion/04_Colores_y_transparencias/Captura de pantalla 2026-12-05 163913.png",
+    "sha256": "913a76517bc4359f75348a9bd1fa454c88e2a98ded016ea1efdbf63810e1b547"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163916.png",
+    "destino": "04_Personalizacion/04_Colores_y_transparencias/Captura de pantalla 2026-12-05 163916.png",
+    "sha256": "2b9a3788a92cb3f40fe4c548f8110209e76f4a9f9d3b4771db63f7c57e8a0a46"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163924.png",
+    "destino": "04_Personalizacion/04_Colores_y_transparencias/Captura de pantalla 2026-12-05 163924.png",
+    "sha256": "214ded2faee6d568edddc63241437a188d0096565ec1f90033a6b06214dab8b8"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163929.png",
+    "destino": "04_Personalizacion/04_Colores_y_transparencias/Captura de pantalla 2026-12-05 163929.png",
+    "sha256": "be0e56bf73cd37cc1992dabf125ad6c6a109a8468d772bffc7b07ba5d1025ca5"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163935.png",
+    "destino": "04_Personalizacion/04_Colores_y_transparencias/Captura de pantalla 2026-12-05 163935.png",
+    "sha256": "121f49b7d563f62f8edb5c5dc1aead2a4ab78329989844c8d45a51341ce5adfc"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 163953.png",
+    "destino": "04_Personalizacion/04_Colores_y_transparencias/Captura de pantalla 2026-12-05 163953.png",
+    "sha256": "15ca2a8f1be93ccc113467a0220b0937699278efe3a0debf686b50ecfb040cde"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164001.png",
+    "destino": "04_Personalizacion/04_Colores_y_transparencias/Captura de pantalla 2026-12-05 164001.png",
+    "sha256": "b8a13c68ce782d983ed65633326ffd9c2d4db8c7160a7f1b7209a7a639659579"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164020.png",
+    "destino": "04_Personalizacion/05_Iluminacion_dinamica/Captura de pantalla 2026-12-05 164020.png",
+    "sha256": "c8d7e972b5f4d1b82da005a431f4a699226677a437bcb43698be0f75fa4cb47d"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164033.png",
+    "destino": "04_Personalizacion/05_Iluminacion_dinamica/Captura de pantalla 2026-12-05 164033.png",
+    "sha256": "84ea8e9908992da1b7e41dbd78b76d7cc98cf67d2ee1246a04c2f6fe1a886e04"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164042.png",
+    "destino": "04_Personalizacion/05_Iluminacion_dinamica/Captura de pantalla 2026-12-05 164042.png",
+    "sha256": "d399723f2d2c33fc59cbb72256f42d3257687d96bd73914419887d8a3c382ff1"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164054.png",
+    "destino": "04_Personalizacion/05_Iluminacion_dinamica/Captura de pantalla 2026-12-05 164054.png",
+    "sha256": "050be7ebd759f4f92fdafe405ca62dd05f4e2c800ecda9a0b8d4f2267b92a7eb"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164056.png",
+    "destino": "04_Personalizacion/05_Iluminacion_dinamica/Captura de pantalla 2026-12-05 164056.png",
+    "sha256": "16c9b1a671b684e5d9ad42393e072544d4f0b065f8c3e80e337ab342f9f69d62"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164118.png",
+    "destino": "04_Personalizacion/06_Pantalla_de_bloqueo/Captura de pantalla 2026-12-05 164118.png",
+    "sha256": "3f46c0970b033dcd5725e9851a88003d8c8fa352dd097efed6b2a0e3225559f7"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164122.png",
+    "destino": "04_Personalizacion/06_Pantalla_de_bloqueo/Captura de pantalla 2026-12-05 164122.png",
+    "sha256": "a8867f4eb88ea2ecf076615df5773e49311761157599d829a093c0bd493761be"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164129.png",
+    "destino": "04_Personalizacion/06_Pantalla_de_bloqueo/Captura de pantalla 2026-12-05 164129.png",
+    "sha256": "df0e7c3cfffbab3fea07217d30b60696bc28942f3f2a34db36c1beaf32276ef9"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164134.png",
+    "destino": "04_Personalizacion/06_Pantalla_de_bloqueo/Captura de pantalla 2026-12-05 164134.png",
+    "sha256": "adb428a7550803e38269fc51ee043cd9d3f2ea6b6039403175c59e41026340c1"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164149.png",
+    "destino": "05_Widgets/01_Catalogo_y_tarjetas/Captura de pantalla 2026-12-05 164149.png",
+    "sha256": "23e3ebf6fd30087b1f90e0f1c9ef974561e8fe6786626e0a83838053748bdac1"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164154.png",
+    "destino": "05_Widgets/01_Catalogo_y_tarjetas/Captura de pantalla 2026-12-05 164154.png",
+    "sha256": "d961a8f871ef850f34debd7c9244d34e8680b272d32738d00b41939e10c9b830"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164157.png",
+    "destino": "05_Widgets/01_Catalogo_y_tarjetas/Captura de pantalla 2026-12-05 164157.png",
+    "sha256": "408aa2364cf5b0be15a885a05a2b9239a26ba5edad0f2c3c80df2e9960fa6f81"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164159.png",
+    "destino": "05_Widgets/01_Catalogo_y_tarjetas/Captura de pantalla 2026-12-05 164159.png",
+    "sha256": "541a70371dfdde57f984e96e7fb8ec721c877fb9c335222b4d0e6475bca92195"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164202.png",
+    "destino": "05_Widgets/01_Catalogo_y_tarjetas/Captura de pantalla 2026-12-05 164202.png",
+    "sha256": "c92f42ee457cd1de8e27aae26ab1090088d1606ccf6232af959a8a70ce88fe3b"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164204.png",
+    "destino": "05_Widgets/01_Catalogo_y_tarjetas/Captura de pantalla 2026-12-05 164204.png",
+    "sha256": "b42348d571dad6c72ecc7bdc0a375692390adc28b2fb9210ea4caa6ce85135d7"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164206.png",
+    "destino": "05_Widgets/01_Catalogo_y_tarjetas/Captura de pantalla 2026-12-05 164206.png",
+    "sha256": "511896b1f81b752277fdf81234440b9a89e30818ed396b384e29b38b93b55507"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164226.png",
+    "destino": "10_Sistema/01_Energia_y_suspension/Captura de pantalla 2026-12-05 164226.png",
+    "sha256": "8b6c83ad55da465bfe7a78267d56e34f3cfa41a4d24d2d23a50102aa3f3dc7b8"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164229.png",
+    "destino": "10_Sistema/01_Energia_y_suspension/Captura de pantalla 2026-12-05 164229.png",
+    "sha256": "494ca0e67d005ba2edb9e9692c4811feb7b7736e00243df840094ef5a62d9c72"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164233.png",
+    "destino": "10_Sistema/01_Energia_y_suspension/Captura de pantalla 2026-12-05 164233.png",
+    "sha256": "b32e7b421685e0553e45f2a25bc4b0d9fc48578332726595d57d150c8ab84e55"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164244.png",
+    "destino": "10_Sistema/01_Energia_y_suspension/Captura de pantalla 2026-12-05 164244.png",
+    "sha256": "5821589cde396180a190fbc5be6b988983b2de9b8c00dc41794c8013d6223de1"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164252.png",
+    "destino": "10_Sistema/01_Energia_y_suspension/Captura de pantalla 2026-12-05 164252.png",
+    "sha256": "f78ce38b3ed7796a6dddb6bd3c7ae78a17d5f301be38f95bfc9b3a170b9fa515"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164300.png",
+    "destino": "10_Sistema/01_Energia_y_suspension/Captura de pantalla 2026-12-05 164300.png",
+    "sha256": "21901356a8d20f797ac7c44098cf7206e8bdb9743af05ef4a4ce63024d907092"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164307.png",
+    "destino": "10_Sistema/01_Energia_y_suspension/Captura de pantalla 2026-12-05 164307.png",
+    "sha256": "0599ced3e8e370a83b7abdda9945fe3df8412dc5215f2818570404b17402f6f5"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164329.png",
+    "destino": "04_Personalizacion/06_Pantalla_de_bloqueo/Captura de pantalla 2026-12-05 164329.png",
+    "sha256": "02a0f7250d86a988c4b292050cd7246d0364fab163ed88c163249899cbf87cad"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164335.png",
+    "destino": "04_Personalizacion/06_Pantalla_de_bloqueo/Captura de pantalla 2026-12-05 164335.png",
+    "sha256": "1c083cf836b4e063989ea29d2f00ae5d95677b4f2f42dc9f1cd1bbbc44d45e92"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164342.png",
+    "destino": "06_Entrada_de_texto/01_Temas_emojis_y_paneles/Captura de pantalla 2026-12-05 164342.png",
+    "sha256": "97a43996ccc4f0ad1334916a88ac4e7ad599eb5a4039b2729a74171fd141a6db"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164405.png",
+    "destino": "06_Entrada_de_texto/01_Temas_emojis_y_paneles/Captura de pantalla 2026-12-05 164405.png",
+    "sha256": "576a343c44eaabca13a8f2d4009b89d62ec008adf6015ad02612aac3ca62c637"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164411.png",
+    "destino": "06_Entrada_de_texto/01_Temas_emojis_y_paneles/Captura de pantalla 2026-12-05 164411.png",
+    "sha256": "d109fe6adfa5e3f4df7c94c25a68be3dd7c5a036d0673f89e16553137a71399a"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164420.png",
+    "destino": "06_Entrada_de_texto/01_Temas_emojis_y_paneles/Captura de pantalla 2026-12-05 164420.png",
+    "sha256": "98c692f3a9f1790a3c939aa3ef50a24739077e3deac8a0f2c4c505b4460a52a2"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164426.png",
+    "destino": "06_Entrada_de_texto/01_Temas_emojis_y_paneles/Captura de pantalla 2026-12-05 164426.png",
+    "sha256": "79a93b76d3bba22924128745389f3db4a967656b8cc0ae919bc57143f81978c7"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164437.png",
+    "destino": "06_Entrada_de_texto/01_Temas_emojis_y_paneles/Captura de pantalla 2026-12-05 164437.png",
+    "sha256": "fe1a7e7775f0b19c2ac89e1893bc24af766bec5a3a2c58f4cab0a7cb7ee36d25"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164443.png",
+    "destino": "06_Entrada_de_texto/01_Temas_emojis_y_paneles/Captura de pantalla 2026-12-05 164443.png",
+    "sha256": "9c68111512e8009523e11983be8700ca49766c57a226715c5607579af8668571"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164459.png",
+    "destino": "06_Entrada_de_texto/01_Temas_emojis_y_paneles/Captura de pantalla 2026-12-05 164459.png",
+    "sha256": "aea975355c373560de178d44b9a63557415cee666e2687f0b4b60cea36ed6246"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164516.png",
+    "destino": "06_Entrada_de_texto/01_Temas_emojis_y_paneles/Captura de pantalla 2026-12-05 164516.png",
+    "sha256": "b75991a7c11844f9280c379d6d49bdef299de34cceaae27535801c115fd5969b"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164522.png",
+    "destino": "06_Entrada_de_texto/01_Temas_emojis_y_paneles/Captura de pantalla 2026-12-05 164522.png",
+    "sha256": "7fb26fb82751faeee29c3777939c33b76b0bb7a3a6afbbb6f390a3a7ca5cfce9"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164539.png",
+    "destino": "06_Entrada_de_texto/01_Temas_emojis_y_paneles/Captura de pantalla 2026-12-05 164539.png",
+    "sha256": "39dbf888d6acb11bb15df6cb25bbb2e6c2e512f955a0c2f81ca5daaefade5a6f"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164551.png",
+    "destino": "06_Entrada_de_texto/02_Teclado_virtual_y_tema_personalizado/Captura de pantalla 2026-12-05 164551.png",
+    "sha256": "976803a960c60f4bfac4d15b5c8f26f5f1011345df38cba4c620a4fcb78356b5"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164553.png",
+    "destino": "06_Entrada_de_texto/02_Teclado_virtual_y_tema_personalizado/Captura de pantalla 2026-12-05 164553.png",
+    "sha256": "d1fd6217490ae692c3c63777382cfe3e2d9fc33720f8a11642305d3ed83700d1"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164557.png",
+    "destino": "06_Entrada_de_texto/02_Teclado_virtual_y_tema_personalizado/Captura de pantalla 2026-12-05 164557.png",
+    "sha256": "e10f4d18b960f7a29ece56afaaa92442b5b0184744d1bc9b21a3c0f6ba4e3d05"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164601.png",
+    "destino": "06_Entrada_de_texto/02_Teclado_virtual_y_tema_personalizado/Captura de pantalla 2026-12-05 164601.png",
+    "sha256": "0243def7303fff3c4a9f9f68399dde79a1b84cdc4574fae26275859414acac5a"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164613.png",
+    "destino": "06_Entrada_de_texto/02_Teclado_virtual_y_tema_personalizado/Captura de pantalla 2026-12-05 164613.png",
+    "sha256": "6a135fc7dd36431ba43cc0f954d687fdf58b918a26ffee380e03a59eb2cacf30"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164629.png",
+    "destino": "06_Entrada_de_texto/02_Teclado_virtual_y_tema_personalizado/Captura de pantalla 2026-12-05 164629.png",
+    "sha256": "194858c7d79482091464cc36d2fe139c46b0071a78acd40e11b366c94602ddda"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164632.png",
+    "destino": "06_Entrada_de_texto/02_Teclado_virtual_y_tema_personalizado/Captura de pantalla 2026-12-05 164632.png",
+    "sha256": "abaf76432ac4bc64e92ffd0d8dd4d89e190be16b1f6ba61e88022b96db72399e"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164643.png",
+    "destino": "06_Entrada_de_texto/02_Teclado_virtual_y_tema_personalizado/Captura de pantalla 2026-12-05 164643.png",
+    "sha256": "270abce08bbaf8ecdb91762fd32386345905966ec471a05aff861df862cb10ef"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164647.png",
+    "destino": "06_Entrada_de_texto/02_Teclado_virtual_y_tema_personalizado/Captura de pantalla 2026-12-05 164647.png",
+    "sha256": "080c55af08ffa81424ce35cf8f05f24f341cf083e4deeae2b19b07255b78964d"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164707.png",
+    "destino": "06_Entrada_de_texto/01_Temas_emojis_y_paneles/Captura de pantalla 2026-12-05 164707.png",
+    "sha256": "f677c0d9c2e6728890c787933a352b00131039460bdd745dceaabdafd45b9f7b"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164709.png",
+    "destino": "06_Entrada_de_texto/01_Temas_emojis_y_paneles/Captura de pantalla 2026-12-05 164709.png",
+    "sha256": "51b83218bdd8060a410375cf8a43809fcd67512fc303125daf68f9cc0cba983e"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 164823.png",
+    "destino": "02_Explorador_de_archivos/04_Vistas_orden_y_navegacion/Captura de pantalla 2026-12-05 164823.png",
+    "sha256": "1c9f6342cebfeaa6eff04eb69b454d4c9f2200f44287cd42b798af445ba04e56"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165043.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 165043.png",
+    "sha256": "a94d4b3a667f733ff5df6d2d9fc6316891a77d080160253204db790e23b6c1ae"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165050.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 165050.png",
+    "sha256": "c3228020e71083b2544f108fcd788b2242a969b79c32351ddd795ddcc53f8d7a"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165054.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 165054.png",
+    "sha256": "5d2f6e86dfbe8da635009f84001062f510837a5e16c54596714bcad479d518e3"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165057.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 165057.png",
+    "sha256": "e5b8bf14187b609e9291e0c618808f7336f9b89fa093261f02241718893504c2"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165100.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 165100.png",
+    "sha256": "716448b19efebbd6545f27c2b46d3b2ad14865598e8b54e6dd3d6c3758b5f171"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165104.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 165104.png",
+    "sha256": "fb35ec6800e8f90d714dc88f37bf0aa3dcc110b4d10e7aa7eaf2fc17549d85cb"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165109.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 165109.png",
+    "sha256": "831984d4dca8df7bc424d6b8bd63dce48bf5adb8e58e0d00c3009cc0dda02da4"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165111.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 165111.png",
+    "sha256": "6826a492ef5569764cd7b650ba9ef7e50e4f3c48cb9477f49bf3e09e72de9d7e"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165113.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 165113.png",
+    "sha256": "976de3d1fdd885d5f1718972b333fb5bfe632bd0a132070817609976576ee747"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165119.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 165119.png",
+    "sha256": "a666fb2ee0d7980aafa134636dbfe1d97ea14919b53d6fe9d32bd35cf1dfcfb3"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165133.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 165133.png",
+    "sha256": "01a743c02440ccb8f7abe89635dd559a176e6f02e1414e2db41fe883a813d184"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165212.png",
+    "destino": "08_Centro_de_control/01_Ajustes_rapidos_y_multimedia/Captura de pantalla 2026-12-05 165212.png",
+    "sha256": "34404fb21a1f8a7b1ad9edb95f06c0b8cbc9984e13da9390925f7f6230dba741"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165239.png",
+    "destino": "10_Sistema/02_Fecha_hora_y_region/Captura de pantalla 2026-12-05 165239.png",
+    "sha256": "5a275d34eeda51f66fed0ee9c0895ee3e3e3522331ddba9ee0c7a859a691ccc7"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165300.png",
+    "destino": "10_Sistema/02_Fecha_hora_y_region/Captura de pantalla 2026-12-05 165300.png",
+    "sha256": "616a2a1b9eb6a34d958c4d2bdd720db04ab81201a81ac2b86095c5b7ce11ff1e"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165302.png",
+    "destino": "10_Sistema/02_Fecha_hora_y_region/Captura de pantalla 2026-12-05 165302.png",
+    "sha256": "3cd905f6a1d6d221a249d5be44eddb3b82644eab5f07f65f3dcd60e9d2aecee0"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165307.png",
+    "destino": "10_Sistema/02_Fecha_hora_y_region/Captura de pantalla 2026-12-05 165307.png",
+    "sha256": "20166ae4630dfc8ae1e20e71b75ef5fec0fee494c396bc29dffdf89631e7a2fd"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165316.png",
+    "destino": "10_Sistema/02_Fecha_hora_y_region/Captura de pantalla 2026-12-05 165316.png",
+    "sha256": "7af03f6503b28259be8a8e192eb26135e4bca8dd015deb49463765a46eccdc1b"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165420.png",
+    "destino": "09_Notificaciones_y_calendario/01_Panel_y_calendario/Captura de pantalla 2026-12-05 165420.png",
+    "sha256": "2b8b7d710acaddad3a3244dd00e48a81b93208535bde51bf29b977b56f382f21"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165431.png",
+    "destino": "09_Notificaciones_y_calendario/01_Panel_y_calendario/Captura de pantalla 2026-12-05 165431.png",
+    "sha256": "e70b8ba101b8bd60f908768bc0d3fae63776b6373e291ad3977a62071457051c"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165444.png",
+    "destino": "09_Notificaciones_y_calendario/01_Panel_y_calendario/Captura de pantalla 2026-12-05 165444.png",
+    "sha256": "cd5bf7f8013de8c0f862dadd08808196ec60f39a2996b8eddc09d0ebb4696b7c"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165453.png",
+    "destino": "09_Notificaciones_y_calendario/01_Panel_y_calendario/Captura de pantalla 2026-12-05 165453.png",
+    "sha256": "16e769531bb0c3abaa61b1181c2d72c6194f4122ee446e589acc482bc34be443"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165508.png",
+    "destino": "09_Notificaciones_y_calendario/01_Panel_y_calendario/Captura de pantalla 2026-12-05 165508.png",
+    "sha256": "479b1d7b550a5c7c0a784c251ee5d9685ac22111c5215ea3f0406f0d58084fe0"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165522.png",
+    "destino": "09_Notificaciones_y_calendario/01_Panel_y_calendario/Captura de pantalla 2026-12-05 165522.png",
+    "sha256": "282c7f7710a7fc73a04f854425d6fc3b88b9ff0c00843f4ec97818c14f7acbcd"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165538.png",
+    "destino": "09_Notificaciones_y_calendario/02_Configuracion_y_prioridades/Captura de pantalla 2026-12-05 165538.png",
+    "sha256": "c3f27c1b16949bab8fe9533aa7c895fb93ea389c430637e538a99921dcfd1cdf"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165542.png",
+    "destino": "09_Notificaciones_y_calendario/02_Configuracion_y_prioridades/Captura de pantalla 2026-12-05 165542.png",
+    "sha256": "503d48806ab69e85232fd0c7c7ce49886726047b94e1889181cb3402612645c1"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165547.png",
+    "destino": "09_Notificaciones_y_calendario/02_Configuracion_y_prioridades/Captura de pantalla 2026-12-05 165547.png",
+    "sha256": "7ab6d3d9bb5fc22956314defc37ad10ebea724bdf4834893524edebc2b9c9be6"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165558.png",
+    "destino": "09_Notificaciones_y_calendario/02_Configuracion_y_prioridades/Captura de pantalla 2026-12-05 165558.png",
+    "sha256": "d0e4acbea3bb066c7ecd0158ce40ec03cafcc3653c1571ae468abfe4b8874fbf"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165607.png",
+    "destino": "09_Notificaciones_y_calendario/02_Configuracion_y_prioridades/Captura de pantalla 2026-12-05 165607.png",
+    "sha256": "ecfd9844f8a5df3ee2aaa0779bf2698e56ebcc46085e6aaf7ae887293a5360a5"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 165611.png",
+    "destino": "09_Notificaciones_y_calendario/02_Configuracion_y_prioridades/Captura de pantalla 2026-12-05 165611.png",
+    "sha256": "14d62ad3fe7a8e341422dd8bd3b5caf5b1212204665774280ca9a24cb16b2113"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 202047.png",
+    "destino": "02_Explorador_de_archivos/01_Inicio_y_acceso_rapido/Captura de pantalla 2026-12-05 202047.png",
+    "sha256": "783f3b799b1fd5a8fecf584bfc45d3d1c1297719b3da52ac04d1ba94159fab47"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 202116.png",
+    "destino": "02_Explorador_de_archivos/01_Inicio_y_acceso_rapido/Captura de pantalla 2026-12-05 202116.png",
+    "sha256": "61bdbb91065db989d0461c27900fc7821bf3557ffd62671673f94d85b8f67013"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204644.png",
+    "destino": "01_Escritorio_y_barra/02_Menu_contextual_escritorio/Captura de pantalla 2026-12-05 204644.png",
+    "sha256": "da75120539272cd43470953977506c1a386f2201992d7634a8e49ce6737cfa0a"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204659.png",
+    "destino": "01_Escritorio_y_barra/02_Menu_contextual_escritorio/Captura de pantalla 2026-12-05 204659.png",
+    "sha256": "6dcf2740be35e08a1f162adf94248734b0e649306cd06b471a27f7aa30cbb4c0"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204716.png",
+    "destino": "01_Escritorio_y_barra/02_Menu_contextual_escritorio/Captura de pantalla 2026-12-05 204716.png",
+    "sha256": "af3adcfade9da0cd037bbbf38b5751f03706765018a8733abdd9fbd3d686cb5d"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204735.png",
+    "destino": "01_Escritorio_y_barra/02_Menu_contextual_escritorio/Captura de pantalla 2026-12-05 204735.png",
+    "sha256": "f7740dd54139be11e18495aa7f523b2ea124971cc1aa9c0a675e7c779e55d4de"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204747.png",
+    "destino": "04_Personalizacion/07_Configuracion_de_menus_contextuales/Captura de pantalla 2026-12-05 204747.png",
+    "sha256": "2e50ff8d787946085da00f5439003938fb2e3556d2b8d9b5f3ad683734c6f784"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204755.png",
+    "destino": "04_Personalizacion/07_Configuracion_de_menus_contextuales/Captura de pantalla 2026-12-05 204755.png",
+    "sha256": "6f01cf2dbdd9df5f905c4a6a01ab985e8e2af977c85e27b1ed29a4a4420c1093"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204828.png",
+    "destino": "03_Menus_y_lanzador/03_Configuracion_del_menu_inicio/Captura de pantalla 2026-12-05 204828.png",
+    "sha256": "1d54ac61be24d862e6a6bd5495152f12080c0ca85a240cc37f06c465e346ece6"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204832.png",
+    "destino": "03_Menus_y_lanzador/03_Configuracion_del_menu_inicio/Captura de pantalla 2026-12-05 204832.png",
+    "sha256": "3ea36a2a718df4b01823fdf21f654a21e8bd99aa1ea992f8d2cb65ea6cd80cbe"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204835.png",
+    "destino": "03_Menus_y_lanzador/03_Configuracion_del_menu_inicio/Captura de pantalla 2026-12-05 204835.png",
+    "sha256": "95ba336d2206908f88dfd38047e764fbae9a4439afcd72a5f72786bcd97c47ee"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204841.png",
+    "destino": "03_Menus_y_lanzador/03_Configuracion_del_menu_inicio/Captura de pantalla 2026-12-05 204841.png",
+    "sha256": "1d0855d09e59e2985c6c4c25843c5e374d5809cda11a5255b23f1f9d4a3d32ca"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204914.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 204914.png",
+    "sha256": "bb457a2df1c8bb320c4c1b5c441568f7290630e13b3de97ceeb7f029e47d87cd"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204917.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 204917.png",
+    "sha256": "7579733d291fb20ccc567fa7c7a05013b8979843d3830024d18c5389571a9e3e"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204920.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 204920.png",
+    "sha256": "aebe4911a730020c262c31a1b03b26f97e2a29b2f778e1e2f40101a924175f0f"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204932.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 204932.png",
+    "sha256": "594c0d24f8dd599297eeec02c86dc30011b99644fcc4a473c60b39ef8b04f8ac"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204937.png",
+    "destino": "07_Barra_de_tareas/01_Configuracion/Captura de pantalla 2026-12-05 204937.png",
+    "sha256": "815cba614ce969b5a5d6c77c4258a79b276b2c3b6deda2c4e35923d562c06432"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204945.png",
+    "destino": "04_Personalizacion/08_Fuentes/Captura de pantalla 2026-12-05 204945.png",
+    "sha256": "e0d26f0e7cfee09bfd2d5af93365a97aca8f73b4612c3b082da8a5121d95b342"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204948.png",
+    "destino": "04_Personalizacion/08_Fuentes/Captura de pantalla 2026-12-05 204948.png",
+    "sha256": "ecef391dd54934b846d592827a336eae5c208f67f5869416ff67002c7a7c767a"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 204952.png",
+    "destino": "04_Personalizacion/08_Fuentes/Captura de pantalla 2026-12-05 204952.png",
+    "sha256": "e482770a1069b522a0af7c7a70ae39be687f4e96528e137e06de23a8f89b10c2"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 205000.png",
+    "destino": "04_Personalizacion/08_Fuentes/Captura de pantalla 2026-12-05 205000.png",
+    "sha256": "af1a7827ffcff367d407699d5ce375bfebb6bda4a990b7e7e5eb9d04ebd4b64a"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 205015.png",
+    "destino": "04_Personalizacion/09_Uso_de_dispositivos/Captura de pantalla 2026-12-05 205015.png",
+    "sha256": "bc5720fda64d6156c802376ec93e3d6aee2922f4063df5c26b3acf82ee42deaf"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 205017.png",
+    "destino": "04_Personalizacion/01_Vista_general/Captura de pantalla 2026-12-05 205017.png",
+    "sha256": "1c422251b9bb93a8c0af82adc6369dcf24420a70ac635aa1a2121e708849cc36"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 205157.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 205157.png",
+    "sha256": "da1b2f1a04e62be22c30a97366fd6957b6c77694ea199432e51f330aa46f5f24"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 205208.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 205208.png",
+    "sha256": "6f0dbb91603c50ac6cd2301e2b4687971db89d26146c3af585b32c37e5bdc08b"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 205217.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 205217.png",
+    "sha256": "b526f882ff39d27001c78cfce554c39724dda5478b5900dc109b7c530511bc4c"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 205224.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 205224.png",
+    "sha256": "4cb281e9ba449f861cac08b3decffb7de94ece197f32afba94e88a18cf94b67f"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 205232.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 205232.png",
+    "sha256": "a536165235d3dd2584c2ceaeac621ad701daa737e81bb77f82656716a7788950"
+  },
+  {
+    "origen": "Captura de pantalla 2026-12-05 205239.png",
+    "destino": "02_Explorador_de_archivos/02_Menus_de_archivos_y_carpetas/Captura de pantalla 2026-12-05 205239.png",
+    "sha256": "19a61fdfa0b79143a93805db16d261dbafc0de398cbedefabc34bd51b7eb8d88"
+  },
+  {
+    "origen": "WhatsApp Image 2026-12-05 at 11.01.17 PM.jpeg",
+    "destino": "03_Menus_y_lanzador/02_Buscador_y_lanzador/WhatsApp Image 2026-12-05 at 11.01.17 PM.jpeg",
+    "sha256": "149f80e5bdbefa0826e8239510a14ebd0c0a2bae29b591622eb3f7bc2b0c808e"
+  }
+]

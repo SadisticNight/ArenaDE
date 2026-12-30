@@ -1,13 +1,6 @@
-# Compilaciones y dependencias locales de la máquina
+# Compilaciones locales
 /target/
 **/target/
-/.sys-libs/*.so
-/.sys-libs/*.so.*
-/dist/cosmic-comp
-
-# Capturas y referencias privadas de desarrollo
-/EJEMPLOS/
-/AGENTS.md
 
 # Credenciales y configuración privada
 .env
