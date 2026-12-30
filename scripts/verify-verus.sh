@@ -15,3 +15,4 @@ fi
 echo "=== Verificacion formal con Verus + Z3 ==="
 "$VERUS_BIN" --crate-type=lib bins/rx-terminal/src/verified.rs
 "$VERUS_BIN" --crate-type=lib bins/rx-portal/src/verified.rs
+"$VERUS_BIN" --crate-type=lib crates/core-comp/src/verified.rs

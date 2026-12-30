@@ -43,6 +43,7 @@ const APPLETS: &[&str] = &[
     "rx-dm",
     "rx-snap",
     "rx-portal",
+    "rx-comp",
 ];
 
 fn dispatch(name: &str) -> bool {
@@ -82,6 +83,7 @@ fn dispatch(name: &str) -> bool {
         "rx-dm" => rx_dm::run_main(),
         "rx-snap" => rx_snap::run_main(),
         "rx-portal" => rx_portal::run_main(),
+        "rx-comp" => rx_comp::run_main(),
         _ => return false,
     }
     true

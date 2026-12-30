@@ -1061,6 +1061,10 @@ enum TrayWatcherEvent {
         bus_name: InlineStr<64>,
         menu_path: InlineStr<96>,
         anchor_rect: UiRect,
+        slot: SlotId,
+        service: InlineStr<64>,
+        item_id: InlineStr<32>,
+        open_fallback_menu: bool,
         items: Box<[DbusMenuEntry; MAX_DBUSMENU_ITEMS]>,
         len: usize,
     },
@@ -1082,6 +1086,10 @@ enum DbusMenuCmd {
         bus_name: InlineStr<64>,
         menu_path: InlineStr<96>,
         anchor_rect: UiRect,
+        slot: SlotId,
+        service: InlineStr<64>,
+        item_id: InlineStr<32>,
+        open_fallback_menu: bool,
     },
     ClickItem {
         bus_name: InlineStr<64>,
@@ -1127,6 +1135,9 @@ enum PanelPopupState {
     TrayDbusMenu {
         bus_name: InlineStr<64>,
         menu_path: InlineStr<96>,
+        slot: SlotId,
+        service: InlineStr<64>,
+        item_id: InlineStr<32>,
         items: Box<[DbusMenuEntry; MAX_DBUSMENU_ITEMS]>,
         len: usize,
     },
@@ -2474,6 +2485,59 @@ impl PanelLayerApp {
         rect
     }
 
+    fn tray_menu_anchor(&self, chip_r: UiRect) -> UiRect {
+        if !matches!(self.popup_state, PanelPopupState::HiddenTray) {
+            return chip_r;
+        }
+        let mut parent_r = self.tray.popup_rect_to_parent(chip_r);
+        let max_x = (self.tray.bar_width() - parent_r.w).max(0.0);
+        let max_y = (self.tray.bar_height() - parent_r.h).max(0.0);
+        parent_r.x = parent_r.x.clamp(0.0, max_x);
+        parent_r.y = parent_r.y.clamp(0.0, max_y);
+        self.net_menu_anchor(parent_r)
+    }
+
+    fn tray_item_hideable(item_id: &str) -> bool {
+        !item_id.is_empty() && !matches!(item_id, "rx-audio" | "rx-net")
+    }
+
+    fn tray_menu_popup_height(len: usize, hideable: bool, items: &[DbusMenuEntry]) -> u32 {
+        // Match PopupMenuWidget: 5 px shadow + 6 px padding per edge.
+        let mut popup_h = 22.0_f32;
+        if len > 0 {
+            for entry in &items[..len] {
+                popup_h += if entry.is_separator { 8.0 } else { 28.0 };
+            }
+        } else {
+            popup_h += 28.0;
+        }
+        if hideable {
+            popup_h += 8.0 + 28.0;
+        }
+        (popup_h.round() as u32).max(34)
+    }
+
+    fn open_tray_context_menu(&mut self, slot: SlotId, tray: TrayItemSlot, anchor_rect: UiRect) {
+        let hideable = Self::tray_item_hideable(tray.item_id.as_str());
+        let height = Self::tray_menu_popup_height(0, hideable, &[]);
+        self.popup_state = PanelPopupState::TrayDbusMenu {
+            bus_name: InlineStr::new(),
+            menu_path: InlineStr::new(),
+            slot,
+            service: tray.service,
+            item_id: tray.item_id,
+            items: Box::new([DbusMenuEntry::default(); MAX_DBUSMENU_ITEMS]),
+            len: 0,
+        };
+        self.pending_popup = Some(PopupCommand::Open(PopupRequest {
+            anchor_rect,
+            width: 280,
+            height,
+            gravity: self.bubble_gravity(),
+            grab: true,
+        }));
+    }
+
     fn quick_settings_request(&self, mut anchor: UiRect) -> PopupCommand {
         // Anchor to the clicked tray button, preserving the gap from the panel.
         match self.panel_position.as_str() {
@@ -2802,26 +2866,34 @@ impl PanelLayerApp {
                     bus_name,
                     menu_path,
                     anchor_rect,
+                    slot,
+                    service,
+                    item_id,
+                    open_fallback_menu,
                     items,
                     len,
                 } => {
-                    if len > 0 {
-                        // Match PopupMenuWidget: 5 px shadow + 6 px padding per edge.
-                        let mut popup_h = 22.0_f32;
-                        for entry in &items[..len] {
-                            popup_h += if entry.is_separator { 8.0 } else { 28.0 };
+                    if len == 0 && !open_fallback_menu {
+                        if let Some(ref tx) = self.dbus_cmd_tx {
+                            let _ = tx.send(DbusMenuCmd::ActivateSni { service });
                         }
+                    } else {
+                        let hideable = Self::tray_item_hideable(item_id.as_str());
+                        let height = Self::tray_menu_popup_height(len, hideable, &items[..]);
                         self.popup_state = PanelPopupState::TrayDbusMenu {
                             bus_name,
                             menu_path,
+                            slot,
+                            service,
+                            item_id,
                             items,
                             len,
                         };
                         self.pending_popup = Some(PopupCommand::Open(PopupRequest {
                             anchor_rect,
                             width: 280,
-                            height: (popup_h.round() as u32).max(34),
-                            gravity: PopupGravity::TopLeft,
+                            height,
+                            gravity: self.bubble_gravity(),
                             grab: true,
                         }));
                     }
@@ -3814,7 +3886,19 @@ impl PanelLayerApp {
                     return;
                 };
                 if tray.item_id.as_str() == "rx-shot" {
+                    let hovered_shot = r.contains(input.pointer_pos.0, input.pointer_pos.1);
+                    if hovered_shot && input.secondary_just_released {
+                        let anchor = self.tray_menu_anchor(r);
+                        self.open_tray_context_menu(slot, tray, anchor);
+                        return;
+                    }
                     self.draw_screenshot_button(canvas, input, theme, r, frame_hover);
+                    if hovered_shot
+                        && input.pointer_just_released
+                        && matches!(self.popup_state, PanelPopupState::HiddenTray)
+                    {
+                        self.popup_state = PanelPopupState::None;
+                    }
                     return;
                 }
                 let chip_r = r;
@@ -3910,16 +3994,24 @@ impl PanelLayerApp {
                     }
                 }
                 if hovered && (input.pointer_just_released || input.secondary_just_released) {
+                    let menu_anchor = self.tray_menu_anchor(chip_r);
+                    let in_hidden = matches!(self.popup_state, PanelPopupState::HiddenTray);
                     if (is_audio || is_net) && input.pointer_just_released {
                         self.quick_settings.open();
                         self.popup_state = PanelPopupState::QuickSettings;
-                        self.pending_popup = Some(self.quick_settings_request(r));
+                        self.pending_popup = Some(self.quick_settings_request(menu_anchor));
                     } else if is_audio && (input.pointer_just_released || tray.menu_path.is_empty())
                     {
                         spawn_sibling_args("rx-audio", &["--popup"]);
+                        if in_hidden {
+                            self.popup_state = PanelPopupState::None;
+                        }
                     } else if is_clip && (input.pointer_just_released || tray.menu_path.is_empty())
                     {
                         spawn_sibling_args("rx-clip", &["--popup"]);
+                        if in_hidden {
+                            self.popup_state = PanelPopupState::None;
+                        }
                     } else if is_net && input.secondary_just_released {
                         let net_enabled = !contains_ascii_ci(tray.title.as_str(), "disabled")
                             && !contains_ascii_ci(tray.icon_name.as_str(), "offline");
@@ -3929,30 +4021,52 @@ impl PanelLayerApp {
                             wifi_enabled,
                         };
                         self.pending_popup = Some(PopupCommand::Open(PopupRequest {
-                            anchor_rect: chip_r,
+                            anchor_rect: menu_anchor,
                             width: 224,
                             height: 220,
-                            gravity,
+                            gravity: self.bubble_gravity(),
                             grab: true,
                         }));
                     } else if is_net && tray.menu_path.is_empty() {
                         spawn_sibling_args("rx-net", &["--popup"]);
+                        if in_hidden {
+                            self.popup_state = PanelPopupState::None;
+                        }
                     } else if is_power && tray.menu_path.is_empty() {
                         spawn_sibling_args("rx-power", &["--popup"]);
+                        if in_hidden {
+                            self.popup_state = PanelPopupState::None;
+                        }
                     } else if is_mount && tray.menu_path.is_empty() {
                         spawn_sibling_args("rx-mount", &["--popup"]);
-                    } else if let Some(ref tx) = self.dbus_cmd_tx {
-                        if !tray.menu_path.is_empty() {
+                        if in_hidden {
+                            self.popup_state = PanelPopupState::None;
+                        }
+                    } else if !tray.menu_path.is_empty() {
+                        if let Some(ref tx) = self.dbus_cmd_tx {
                             let (bus_name, _) = parse_sni_target(tray.service.as_str());
                             let _ = tx.send(DbusMenuCmd::FetchMenu {
                                 bus_name: InlineStr::from_str_truncate(bus_name),
                                 menu_path: tray.menu_path,
-                                anchor_rect: chip_r,
+                                anchor_rect: menu_anchor,
+                                slot,
+                                service: tray.service,
+                                item_id: tray.item_id,
+                                open_fallback_menu: input.secondary_just_released || in_hidden,
                             });
-                        } else if input.pointer_just_released {
+                        } else if input.secondary_just_released || in_hidden {
+                            self.open_tray_context_menu(slot, tray, menu_anchor);
+                        }
+                    } else if input.secondary_just_released {
+                        self.open_tray_context_menu(slot, tray, menu_anchor);
+                    } else if input.pointer_just_released {
+                        if let Some(ref tx) = self.dbus_cmd_tx {
                             let _ = tx.send(DbusMenuCmd::ActivateSni {
                                 service: tray.service,
                             });
+                        }
+                        if in_hidden {
+                            self.popup_state = PanelPopupState::None;
                         }
                     }
                 }
@@ -4586,8 +4700,14 @@ impl LayerAppHandler for PanelLayerApp {
         }
     }
 
+    fn wants_parent_redraw(&self) -> bool {
+        self.tray.is_dragging()
+    }
+
     fn on_popup_closed(&mut self) {
-        self.tray.cancel();
+        if let Some((slot, hidden)) = self.tray.finish_on_dismiss() {
+            self.set_tray_hidden(slot, hidden);
+        }
         if matches!(
             self.popup_state,
             PanelPopupState::Previews { .. } | PanelPopupState::Overview { .. }
@@ -4753,6 +4873,11 @@ impl LayerAppHandler for PanelLayerApp {
                         bump,
                         &mut None,
                     );
+                }
+                if !matches!(self.popup_state, PanelPopupState::HiddenTray)
+                    && self.pending_popup.is_none()
+                {
+                    return false;
                 }
                 true
             }
@@ -5498,37 +5623,81 @@ impl LayerAppHandler for PanelLayerApp {
             PanelPopupState::TrayDbusMenu {
                 bus_name,
                 menu_path,
+                slot,
+                service,
+                item_id,
                 items,
                 len,
             } => {
+                let hideable = Self::tray_item_hideable(item_id.as_str());
+                let is_hidden = hideable
+                    && settings::tray_icon_hidden(
+                        self.panel_hidden_tray_icons.as_str(),
+                        item_id.as_str(),
+                    );
                 let activated = {
-                    let mut ui_items = ArenaVec::with_capacity_in(*len, bump);
-                    for entry in &items[..*len] {
-                        ui_items.push(ContextMenuItem {
-                            icon: if entry.icon_name.is_empty() {
-                                None
-                            } else {
-                                Some(entry.icon_name.as_str())
-                            },
-                            enabled: entry.enabled,
-                            is_separator: entry.is_separator,
-                            checked: entry.checked,
-                            ..ContextMenuItem::item(entry.label.as_str())
-                        });
+                    let mut ui_items = ArenaVec::with_capacity_in(*len + 3, bump);
+                    if *len > 0 {
+                        for entry in &items[..*len] {
+                            ui_items.push(ContextMenuItem {
+                                icon: if entry.icon_name.is_empty() {
+                                    None
+                                } else {
+                                    Some(entry.icon_name.as_str())
+                                },
+                                enabled: entry.enabled,
+                                is_separator: entry.is_separator,
+                                checked: entry.checked,
+                                ..ContextMenuItem::item(entry.label.as_str())
+                            });
+                        }
+                    } else {
+                        ui_items.push(ContextMenuItem::item("Abrir"));
+                    }
+                    if hideable {
+                        ui_items.push(ContextMenuItem::separator());
+                        ui_items.push(ContextMenuItem::item(if is_hidden {
+                            "Mostrar en la barra de tareas"
+                        } else {
+                            "Ocultar icono"
+                        }));
                     }
                     PopupMenuWidget::new(full, &ui_items)
                         .show(canvas, text, input, theme)
                         .activated_index
                 };
                 if let Some(idx) = activated {
-                    if let Some(entry) = items[..*len].get(idx) {
+                    let target_slot = *slot;
+                    let target_service = *service;
+                    let target_item_id = *item_id;
+                    let target_bus = *bus_name;
+                    let target_menu = *menu_path;
+                    let clicked_entry_id = if *len > 0 && idx < *len {
+                        items[..*len].get(idx).map(|e| e.id)
+                    } else {
+                        None
+                    };
+                    let fallback_open = *len == 0 && idx == 0;
+                    let toggle_hidden = hideable && clicked_entry_id.is_none() && !fallback_open;
+
+                    if let Some(entry_id) = clicked_entry_id {
                         if let Some(ref tx) = self.dbus_cmd_tx {
                             let _ = tx.send(DbusMenuCmd::ClickItem {
-                                bus_name: *bus_name,
-                                menu_path: *menu_path,
-                                item_id: entry.id,
+                                bus_name: target_bus,
+                                menu_path: target_menu,
+                                item_id: entry_id,
                             });
                         }
+                    } else if fallback_open {
+                        if target_item_id.as_str() == "rx-shot" {
+                            spawn_sibling("rx-shot");
+                        } else if let Some(ref tx) = self.dbus_cmd_tx {
+                            let _ = tx.send(DbusMenuCmd::ActivateSni {
+                                service: target_service,
+                            });
+                        }
+                    } else if toggle_hidden {
+                        self.set_tray_hidden(target_slot, !is_hidden);
                     }
                     self.popup_state = PanelPopupState::None;
                     return false;
@@ -6948,6 +7117,41 @@ impl LayerAppHandler for PanelLayerApp {
         if let Some(rect) = lifted_rect {
             canvas.stroke_rounded_rect(rect, 5.0, 2.0, with_alpha(theme.accent, 255));
         }
+        if let Some((slot, (gx, gy))) = self.tray.ghost(tray::Surface::Bar) {
+            if self.tray.dragged_from(tray::Surface::Popup) == Some(slot) {
+                if self.tray.bar_drop_zone().contains(gx, gy) {
+                    if let Some(arrow_r) = arrow {
+                        let drop_r = UiRect::new(
+                            (gx - 18.0).clamp(4.0, (w - 40.0).max(4.0)),
+                            if is_vertical {
+                                (gy - 18.0).clamp(4.0, (h - 40.0).max(4.0))
+                            } else {
+                                arrow_r.y
+                            },
+                            36.0,
+                            if is_vertical { 36.0 } else { arrow_r.h },
+                        );
+                        canvas.fill_rounded_rect(drop_r, 6.0, with_alpha(theme.accent, 64));
+                        canvas.stroke_rounded_rect(drop_r, 6.0, 1.5, with_alpha(theme.accent, 220));
+                    }
+                }
+                let idle = InputState {
+                    pointer_pos: (f32::NAN, f32::NAN),
+                    ..InputState::new()
+                };
+                self.render_status_item(
+                    AppButton::Tray(MAX_PLUGINS, slot),
+                    UiRect::new(gx - 16.0, gy - 16.0, 32.0, 32.0),
+                    gravity,
+                    canvas,
+                    text,
+                    &idle,
+                    theme,
+                    bump,
+                    &mut None,
+                );
+            }
+        }
 
         let (x, y) = input.pointer_pos;
         if filtered_input.secondary_just_released
@@ -7313,35 +7517,52 @@ fn run_dbusmenu_worker(cmd_rx: mpsc::Receiver<DbusMenuCmd>, tx: WakingSender<Tra
                 bus_name,
                 menu_path,
                 anchor_rect,
+                slot,
+                service,
+                item_id,
+                open_fallback_menu,
             } => {
-                let Ok(proxy) = zbus::blocking::Proxy::new(
+                let mut items = Box::new([DbusMenuEntry::default(); MAX_DBUSMENU_ITEMS]);
+                let mut len = 0usize;
+                if let Ok(proxy) = zbus::blocking::Proxy::new(
                     &conn,
                     bus_name.as_str(),
                     menu_path.as_str(),
                     "com.canonical.dbusmenu",
-                ) else {
-                    continue;
-                };
-                let _ = proxy.call::<_, _, bool>("AboutToShow", &(0i32,));
-                let empty_props: &[&str] = &[];
-                let Ok((_rev, (_root_id, _root_props, children))) =
-                    proxy.call::<_, _, (u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>))>(
-                        "GetLayout",
-                        &(0i32, 1i32, empty_props),
-                    )
-                else {
-                    continue;
-                };
-                let mut items = Box::new([DbusMenuEntry::default(); MAX_DBUSMENU_ITEMS]);
-                let len = parse_dbusmenu_children(&children, &mut items);
-                if len > 0 {
+                ) {
+                    let _ = proxy.call::<_, _, bool>("AboutToShow", &(0i32,));
+                    let empty_props: &[&str] = &[];
+                    if let Ok((_rev, (_root_id, _root_props, children))) =
+                        proxy.call::<_, _, (u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>))>(
+                            "GetLayout",
+                            &(0i32, 1i32, empty_props),
+                        )
+                    {
+                        len = parse_dbusmenu_children(&children, &mut items);
+                    }
+                }
+                if len > 0 || open_fallback_menu {
                     let _ = tx.send(TrayWatcherEvent::DbusMenuReady {
                         bus_name,
                         menu_path,
                         anchor_rect,
+                        slot,
+                        service,
+                        item_id,
+                        open_fallback_menu,
                         items,
                         len,
                     });
+                } else {
+                    let (act_bus, obj_path) = parse_sni_target(service.as_str());
+                    if let Ok(proxy) = zbus::blocking::Proxy::new(
+                        &conn,
+                        act_bus,
+                        obj_path,
+                        "org.kde.StatusNotifierItem",
+                    ) {
+                        let _ = proxy.call::<_, _, ()>("Activate", &(0i32, 0i32));
+                    }
                 }
             }
             DbusMenuCmd::ClickItem {
@@ -8925,6 +9146,175 @@ mod tests {
         )));
         assert!(app.panel_hidden_tray_icons.is_empty());
         assert!(app.take_toplevel_action().is_none());
+    }
+
+    #[test]
+    fn hidden_tray_click_anchors_dbusmenu_in_parent_coords_and_unhides() {
+        let (tx, rx) = mpsc::channel();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let mut app = PanelLayerApp::new(rx);
+        app.dbus_cmd_tx = Some(cmd_tx);
+        let slot = app
+            .tray_items
+            .insert(TrayItemSlot {
+                service: InlineStr::from_str_truncate(":1.41/org/ayatana/NotificationItem/app"),
+                item_id: InlineStr::from_str_truncate("forti-test"),
+                title: InlineStr::from_str_truncate("FortiClient"),
+                icon_name: InlineStr::new(),
+                menu_path: InlineStr::from_str_truncate("/Menu"),
+            })
+            .unwrap();
+        app.panel_hidden_tray_icons = InlineStr::from_str_truncate("forti-test");
+        app.popup_state = PanelPopupState::HiddenTray;
+        app.tray.geometry(1280.0, 48.0, None);
+        app.tray
+            .open(app.hidden_tray_request(UiRect::new(1100.0, 4.0, 28.0, 40.0), true));
+        app.on_popup_geometry(UiRect::new(1004.0, -272.0, 192.0, 264.0));
+
+        let mut popup = SurfaceCanvas::new(192, 264).unwrap();
+        let mut text = TextEngine::new();
+        let theme = Theme::lxqt_dark();
+        let mut arena = CycleArena::new();
+        let press = InputState {
+            pointer_pos: (20.0, 20.0),
+            pointer_pressed: true,
+            pointer_just_pressed: true,
+            ..InputState::new()
+        };
+        assert!(arena.scope(|b| app.popup_frame(&mut popup, &mut text, &press, &theme, b)));
+        let release = InputState {
+            pointer_pos: (20.0, 20.0),
+            pointer_just_released: true,
+            ..InputState::new()
+        };
+        assert!(arena.scope(|b| app.popup_frame(&mut popup, &mut text, &release, &theme, b)));
+
+        let DbusMenuCmd::FetchMenu {
+            anchor_rect,
+            slot: fetched_slot,
+            open_fallback_menu,
+            ..
+        } = cmd_rx.try_recv().expect("click must fetch dbusmenu")
+        else {
+            panic!("expected FetchMenu");
+        };
+        assert_eq!(fetched_slot, slot);
+        assert!(open_fallback_menu);
+        assert!(
+            anchor_rect.x >= 1000.0,
+            "anchor must be translated to parent panel coordinates, got {}",
+            anchor_rect.x
+        );
+
+        let mut items = Box::new([DbusMenuEntry::default(); MAX_DBUSMENU_ITEMS]);
+        items[0] = DbusMenuEntry {
+            id: 2,
+            label: InlineStr::from_str_truncate("FortiClient"),
+            icon_name: InlineStr::new(),
+            enabled: true,
+            is_separator: false,
+            checked: None,
+        };
+        tx.send(TrayWatcherEvent::DbusMenuReady {
+            bus_name: InlineStr::from_str_truncate(":1.41"),
+            menu_path: InlineStr::from_str_truncate("/Menu"),
+            anchor_rect,
+            slot,
+            service: InlineStr::from_str_truncate(":1.41/org/ayatana/NotificationItem/app"),
+            item_id: InlineStr::from_str_truncate("forti-test"),
+            open_fallback_menu: true,
+            items,
+            len: 1,
+        })
+        .unwrap();
+        app.drain_tray_events();
+        assert!(matches!(app.popup_state, PanelPopupState::TrayDbusMenu { .. }));
+        assert!(matches!(app.take_popup_command(), Some(PopupCommand::Open(_))));
+
+        // PopupMenuWidget: 11px top offset, row 0 = FortiClient (28px), row 1 = sep (8px), row 2 = Mostrar (28px).
+        let mut menu_canvas = SurfaceCanvas::new(280, 122).unwrap();
+        let click_show = InputState {
+            pointer_pos: (80.0, 11.0 + 28.0 + 8.0 + 14.0),
+            pointer_just_released: true,
+            ..InputState::new()
+        };
+        assert!(!arena.scope(|b| app.popup_frame(&mut menu_canvas, &mut text, &click_show, &theme, b)));
+        assert!(app.panel_hidden_tray_icons.is_empty());
+    }
+
+    #[test]
+    fn hidden_tray_right_click_on_menuless_icon_opens_fallback_menu() {
+        let (_tx, rx) = mpsc::channel();
+        let mut app = PanelLayerApp::new(rx);
+        app.tray_items
+            .insert(TrayItemSlot {
+                service: InlineStr::from_str_truncate("rx-shot"),
+                item_id: InlineStr::from_str_truncate("rx-shot"),
+                title: InlineStr::from_str_truncate("Recortes"),
+                icon_name: InlineStr::new(),
+                menu_path: InlineStr::new(),
+            })
+            .unwrap();
+        app.panel_hidden_tray_icons = InlineStr::from_str_truncate("rx-shot");
+        app.popup_state = PanelPopupState::HiddenTray;
+        app.tray.geometry(1280.0, 48.0, None);
+        app.tray
+            .open(app.hidden_tray_request(UiRect::new(1100.0, 4.0, 28.0, 40.0), true));
+
+        let mut popup = SurfaceCanvas::new(192, 264).unwrap();
+        let mut text = TextEngine::new();
+        let theme = Theme::lxqt_dark();
+        let mut arena = CycleArena::new();
+        let rclick = InputState {
+            pointer_pos: (20.0, 20.0),
+            secondary_just_released: true,
+            ..InputState::new()
+        };
+        assert!(arena.scope(|b| app.popup_frame(&mut popup, &mut text, &rclick, &theme, b)));
+        assert!(matches!(app.popup_state, PanelPopupState::TrayDbusMenu { len: 0, .. }));
+        assert!(matches!(app.take_popup_command(), Some(PopupCommand::Open(_))));
+    }
+
+    #[test]
+    fn on_popup_closed_commits_restore_when_dragged_over_bar() {
+        let (_tx, rx) = mpsc::channel();
+        let mut app = PanelLayerApp::new(rx);
+        app.tray_items
+            .insert(TrayItemSlot {
+                service: InlineStr::from_str_truncate("dismiss-test"),
+                item_id: InlineStr::from_str_truncate("dismiss-test"),
+                title: InlineStr::from_str_truncate("Dismiss"),
+                icon_name: InlineStr::new(),
+                menu_path: InlineStr::new(),
+            })
+            .unwrap();
+        app.panel_hidden_tray_icons = InlineStr::from_str_truncate("dismiss-test");
+        app.popup_state = PanelPopupState::HiddenTray;
+        app.tray.geometry(1280.0, 48.0, None);
+        app.tray
+            .open(app.hidden_tray_request(UiRect::new(900.0, 4.0, 28.0, 40.0), true));
+        app.on_popup_geometry(UiRect::new(818.0, -272.0, 192.0, 264.0));
+
+        let mut popup = SurfaceCanvas::new(192, 264).unwrap();
+        let mut text = TextEngine::new();
+        let theme = Theme::lxqt_dark();
+        let mut arena = CycleArena::new();
+        let press = InputState {
+            pointer_pos: (20.0, 20.0),
+            pointer_pressed: true,
+            pointer_just_pressed: true,
+            ..InputState::new()
+        };
+        assert!(arena.scope(|b| app.popup_frame(&mut popup, &mut text, &press, &theme, b)));
+        let drag = InputState {
+            pointer_pos: (30.0, 296.0),
+            pointer_pressed: true,
+            ..InputState::new()
+        };
+        assert!(arena.scope(|b| app.popup_frame(&mut popup, &mut text, &drag, &theme, b)));
+        app.on_popup_closed();
+        assert!(app.panel_hidden_tray_icons.is_empty());
+        assert!(!app.tray.is_dragging());
     }
 
     #[test]

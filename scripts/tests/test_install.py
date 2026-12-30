@@ -78,6 +78,27 @@ args = [os.environ['MOCK_ROOT'] + x if x.startswith(('/usr/', '/etc/')) else x f
 with open(os.environ['MOCK_LOG'], 'a') as log: log.write('sudo ' + ' '.join(args) + '\n')
 os.execvp(args[0], args)
 ''')
+        self.command("systemctl", r'''#!/usr/bin/python3
+import os, pathlib, sys
+args = sys.argv[1:]
+with open(os.environ['MOCK_LOG'], 'a') as log:
+    log.write('systemctl ' + ' '.join(args) + '\n')
+if args[0] == os.environ.get('MOCK_SYSTEMCTL_FAILURE'):
+    sys.exit(1)
+if args[0] == 'add-requires':
+    assert args == ['add-requires', 'local-fs.target', 'systemd-remount-fs.service']
+    link = pathlib.Path(os.environ['MOCK_ROOT']) / 'etc/systemd/system/local-fs.target.requires/systemd-remount-fs.service'
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if not link.is_symlink():
+        link.symlink_to('/usr/lib/systemd/system/systemd-remount-fs.service')
+elif args[0] == 'start':
+    assert args == ['start', 'systemd-remount-fs.service']
+elif args[0] == 'is-active':
+    assert args == ['is-active', '--quiet', 'systemd-remount-fs.service']
+else:
+    assert args == ['daemon-reload']
+''')
+        self.command("findmnt", '#!/bin/sh\nprintf "%s\\n" "${MOCK_ROOT_OPTIONS:-rw,relatime}"\n')
         self.command("systemd-run", r'''#!/usr/bin/python3
 import os, subprocess, sys
 args = sys.argv[1:]
@@ -177,6 +198,40 @@ shutil.copy2(root / 'fixture-binary', root / 'target/release/arenade')
         self.assertNotIn("export ARENADE_WM=", wrapper.read_text())
         desktop = self.base / "system/usr/share/wayland-sessions/arenade.desktop"
         self.assertIn("Exec=/usr/local/bin/arenade-session", desktop.read_text())
+
+    def test_system_install_persists_remount_dependency_on_repeated_installs(self):
+        for _ in range(2):
+            self.run_install("--no-build", "--runtime=system")
+        link = self.base / "system/etc/systemd/system/local-fs.target.requires/systemd-remount-fs.service"
+        self.assertEqual(os.readlink(link), '/usr/lib/systemd/system/systemd-remount-fs.service')
+        calls = (self.base / "calls").read_text().splitlines()
+        commands = [line for line in calls if line.startswith('systemctl ')]
+        expected = ['systemctl start systemd-remount-fs.service',
+                    'systemctl add-requires local-fs.target systemd-remount-fs.service',
+                    'systemctl daemon-reload',
+                    'systemctl is-active --quiet systemd-remount-fs.service']
+        self.assertEqual(commands, expected * 2)
+
+    def test_user_only_does_not_modify_system_remount_configuration(self):
+        self.run_install("--no-build", "--user-only", "--runtime=system")
+        self.assertNotIn('systemctl ', (self.base / "calls").read_text())
+        self.assertFalse((self.base / 'system').exists())
+
+    def test_failed_remount_setup_stops_before_replacing_installed_binary(self):
+        for operation in ('start', 'add-requires', 'daemon-reload', 'is-active'):
+            with self.subTest(operation=operation):
+                self.env['MOCK_SYSTEMCTL_FAILURE'] = operation
+                self.run_install("--no-build", "--runtime=system", success=False)
+                self.assertFalse((self.home / '.local/bin/arenade').exists())
+
+    def test_read_only_root_stops_system_install_after_remount_attempt(self):
+        self.env['MOCK_ROOT_OPTIONS'] = 'ro,relatime'
+        output = self.run_install("--no-build", "--runtime=system", success=False)
+        self.assertIn('/ sigue en solo lectura', output)
+        calls = (self.base / 'calls').read_text()
+        self.assertIn('systemctl start systemd-remount-fs.service', calls)
+        self.assertNotIn('systemctl add-requires', calls)
+        self.assertFalse((self.home / '.local/bin/arenade').exists())
 
     def test_build_and_dependencies_are_mocked_and_resource_limited(self):
         self.run_install("--install-deps", "--user-only", "--wm=labwc")

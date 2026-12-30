@@ -1024,6 +1024,11 @@ pub trait XdgAppHandler {
     /// Invoked when the compositor dismisses the `xdg_popup` (e.g. click outside or Escape).
     fn on_popup_closed(&mut self) {}
 
+    /// Returns `true` when popup interaction requires the parent surface to redraw (e.g., cross-surface drag ghost).
+    fn wants_parent_redraw(&self) -> bool {
+        false
+    }
+
     /// Optional Wayland input-region rectangle in surface-local coordinates.
     /// `None` means the entire surface accepts pointer input; an empty rect makes it click-through.
     fn input_region_rect(&self) -> Option<UiRect> {
@@ -1263,6 +1268,11 @@ pub trait LayerAppHandler {
 
     /// Invoked when the compositor dismisses the `xdg_popup` (e.g. click outside or Escape).
     fn on_popup_closed(&mut self) {}
+
+    /// Returns `true` when popup interaction requires the parent surface to redraw (e.g., cross-surface drag ghost).
+    fn wants_parent_redraw(&self) -> bool {
+        false
+    }
 
     /// Optional Wayland input-region rectangle in surface-local coordinates.
     /// `None` means the entire surface accepts pointer input; an empty rect makes it click-through.
@@ -2148,6 +2158,9 @@ impl<A: XdgAppHandler + 'static> XdgRunner<A> {
             self.ui.needs_redraw = true;
             return;
         }
+        if self.app.wants_parent_redraw() {
+            self.ui.needs_redraw = true;
+        }
         let result = popup
             .shm_buf
             .present(&popup.canvas, popup.popup.wl_surface());
@@ -2158,6 +2171,7 @@ impl<A: XdgAppHandler + 'static> XdgRunner<A> {
             return;
         }
         self.active_popup = Some(popup);
+        self.handle_popup_command();
     }
 }
 
@@ -3796,6 +3810,9 @@ impl<A: LayerAppHandler + 'static> LayerRunner<A> {
             self.ui.needs_redraw = true;
             return;
         }
+        if self.app.wants_parent_redraw() {
+            self.ui.needs_redraw = true;
+        }
         if let Some(ref blur) = popup.blur {
             let desired = app.popup_blur_rects(popup.canvas.width(), popup.canvas.height());
             if desired != popup.last_blur_rects {
@@ -3833,6 +3850,7 @@ impl<A: LayerAppHandler + 'static> LayerRunner<A> {
             return;
         }
         self.active_popup = Some(popup);
+        self.handle_popup_command();
     }
 
     fn sync_input_region(&mut self, surface: &wl_surface::WlSurface) -> bool {
@@ -5711,11 +5729,17 @@ impl<A: LayerAppHandler + 'static> PointerHandler for LayerRunner<A> {
             }
         }
         for ev in events {
-            if let PointerEventKind::Press { button, serial, .. } = ev.kind {
-                self.last_serial = serial;
-                if button == BTN_LEFT {
-                    self.last_pointer_press_serial = serial;
+            match ev.kind {
+                PointerEventKind::Press { button, serial, .. } => {
+                    self.last_serial = serial;
+                    if button == BTN_LEFT {
+                        self.last_pointer_press_serial = serial;
+                    }
                 }
+                PointerEventKind::Release { serial, .. } => {
+                    self.last_serial = serial;
+                }
+                _ => {}
             }
         }
         if let Some(ref mut popup) = self.active_popup {

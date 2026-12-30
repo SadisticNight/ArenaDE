@@ -54,6 +54,22 @@ impl Interaction {
     pub fn bar_height(&self) -> f32 {
         self.bar.h
     }
+    pub fn bar_drop_zone(&self) -> UiRect {
+        UiRect::new(
+            self.bar.x - 12.0,
+            self.bar.y - 12.0,
+            self.bar.w + 24.0,
+            self.bar.h + 24.0,
+        )
+    }
+    pub fn popup_rect_to_parent(&self, rect: UiRect) -> UiRect {
+        if let Some(request) = self.popup {
+            let b = self.bounds(request);
+            UiRect::new(b.x + rect.x, b.y + rect.y, rect.w, rect.h)
+        } else {
+            self.arrow.unwrap_or(rect)
+        }
+    }
     pub fn open(&mut self, request: PopupRequest) {
         self.popup = Some(request);
         self.popup_geometry = None;
@@ -74,6 +90,23 @@ impl Interaction {
         self.drag = None;
         self.popup = None;
         self.popup_geometry = None;
+    }
+    pub fn finish_on_dismiss(&mut self) -> Option<(SlotId, bool)> {
+        let outcome = self.drag.and_then(|drag| {
+            if !drag.active || drag.source != Surface::Popup {
+                return None;
+            }
+            let inside_popup = self
+                .popup
+                .is_some_and(|request| self.bounds(request).contains(drag.point.0, drag.point.1));
+            if !inside_popup && self.bar_drop_zone().contains(drag.point.0, drag.point.1) {
+                Some((drag.slot, false))
+            } else {
+                None
+            }
+        });
+        self.cancel();
+        outcome
     }
     pub fn is_dragging(&self) -> bool {
         self.drag.is_some_and(|d| d.active)
@@ -155,6 +188,11 @@ impl Interaction {
         if !drag.active {
             return Outcome::default();
         }
+        // Releasing inside overflow keeps it open for further icon moves.
+        let inside_popup = point.is_some_and(|p| {
+            self.popup
+                .is_some_and(|request| self.bounds(request).contains(p.0, p.1))
+        });
         let visibility = point.and_then(|p| match drag.source {
             Surface::Bar
                 if self.arrow.is_some_and(|r| r.contains(p.0, p.1))
@@ -164,13 +202,10 @@ impl Interaction {
             {
                 Some((drag.slot, true))
             }
-            Surface::Popup if self.bar.contains(p.0, p.1) => Some((drag.slot, false)),
+            Surface::Popup if !inside_popup && self.bar_drop_zone().contains(p.0, p.1) => {
+                Some((drag.slot, false))
+            }
             _ => None,
-        });
-        // Releasing inside overflow keeps it open for further icon moves.
-        let inside_popup = point.is_some_and(|p| {
-            self.popup
-                .is_some_and(|request| self.bounds(request).contains(p.0, p.1))
         });
         let close = !inside_popup && self.popup.take().is_some();
         Outcome {
@@ -233,5 +268,90 @@ mod tests {
             assert!(outcome.close);
             assert!(outcome.suppress_click);
         }
+    }
+
+    #[test]
+    fn finish_on_dismiss_restores_when_dragged_over_bar_and_ignores_inside_popup() {
+        let mut slots = FixedSlotArena::<(), 1>::new();
+        let slot = slots.insert(()).unwrap();
+        let mut tray = Interaction::new();
+        tray.geometry(1280.0, 48.0, None);
+        let req = PopupRequest {
+            anchor_rect: UiRect::new(1240.0, -8.0, 28.0, 40.0),
+            width: 192,
+            height: 264,
+            gravity: PopupGravity::Top,
+            grab: true,
+        };
+        tray.open(req);
+        tray.configure_popup(UiRect::new(1088.0, -272.0, 192.0, 264.0));
+        tray.begin(Surface::Popup, slot, (20.0, 20.0));
+        let _ = tray.update(
+            Surface::Popup,
+            &InputState {
+                pointer_pos: (30.0, 296.0),
+                pointer_pressed: true,
+                ..InputState::new()
+            },
+        );
+        assert_eq!(tray.finish_on_dismiss(), Some((slot, false)));
+
+        tray.open(req);
+        tray.configure_popup(UiRect::new(1088.0, -272.0, 192.0, 264.0));
+        tray.begin(Surface::Popup, slot, (20.0, 20.0));
+        let _ = tray.update(
+            Surface::Popup,
+            &InputState {
+                pointer_pos: (40.0, 40.0),
+                pointer_pressed: true,
+                ..InputState::new()
+            },
+        );
+        assert_eq!(tray.finish_on_dismiss(), None);
+    }
+
+    #[test]
+    fn restore_accepts_drop_in_gap_between_popup_and_bar() {
+        let mut slots = FixedSlotArena::<(), 1>::new();
+        let slot = slots.insert(()).unwrap();
+        let mut tray = Interaction::new();
+        tray.geometry(1280.0, 48.0, None);
+        tray.open(PopupRequest {
+            anchor_rect: UiRect::new(1240.0, -8.0, 28.0, 40.0),
+            width: 192,
+            height: 264,
+            gravity: PopupGravity::Top,
+            grab: true,
+        });
+        tray.configure_popup(UiRect::new(1088.0, -272.0, 192.0, 264.0));
+        tray.begin(Surface::Popup, slot, (20.0, 20.0));
+        // Release at parent y = -4 (inside the 8px gap between popup bottom -8 and bar top 0)
+        let outcome = tray.update(
+            Surface::Popup,
+            &InputState {
+                pointer_just_released: true,
+                primary_release_pos: Some((30.0, 268.0)),
+                pointer_pos: (30.0, 268.0),
+                ..InputState::new()
+            },
+        );
+        assert_eq!(outcome.visibility, Some((slot, false)));
+        assert!(outcome.close);
+    }
+
+    #[test]
+    fn popup_rect_to_parent_translates_cell_into_panel_space() {
+        let mut tray = Interaction::new();
+        tray.geometry(1280.0, 48.0, Some(UiRect::new(1200.0, 4.0, 28.0, 40.0)));
+        tray.open(PopupRequest {
+            anchor_rect: UiRect::new(1200.0, -8.0, 28.0, 40.0),
+            width: 192,
+            height: 264,
+            gravity: PopupGravity::Top,
+            grab: true,
+        });
+        tray.configure_popup(UiRect::new(1088.0, -272.0, 192.0, 264.0));
+        let mapped = tray.popup_rect_to_parent(UiRect::new(52.0, 8.0, 40.0, 40.0));
+        assert_eq!(mapped, UiRect::new(1140.0, -264.0, 40.0, 40.0));
     }
 }

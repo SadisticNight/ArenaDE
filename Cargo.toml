@@ -5,6 +5,7 @@ members = [
     "crates/core-arena",
     "crates/core-ui",
     "crates/core-material",
+    "crates/core-comp",
     "bins/rx-material",
     "bins/rx-power",
     "bins/rx-net",
@@ -41,6 +42,7 @@ members = [
     "bins/rx-dm",
     "bins/rx-snap",
     "bins/rx-portal",
+    "bins/rx-comp",
 ]
 
 [workspace.package]
@@ -52,6 +54,7 @@ license = "MIT"
 core-arena = { path = "crates/core-arena" }
 core-ui = { path = "crates/core-ui" }
 core-material = { path = "crates/core-material" }
+core-comp = { path = "crates/core-comp" }
 
 bumpalo = { version = "3.20.4", features = ["collections"] }
 smithay-client-toolkit = "0.21.1"

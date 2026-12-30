@@ -24,7 +24,7 @@ Uso: ./scripts/install.sh [opciones]
   --wm=labwc           Selecciona labwc, también en una configuración existente.
   --wm=kwin_wayland    Selecciona KWin, también en una configuración existente.
   -h, --help           Muestra esta ayuda.
-Sin --user-only registra ArenaDE automáticamente en el selector de sesiones.
+Sin --user-only registra ArenaDE y configura el remontaje obligatorio de / al arrancar.
 Ejecuta como usuario normal: sudo se solicita solo para archivos del sistema.
 HELP
 }
@@ -75,6 +75,27 @@ if [ "$NO_BUILD" -eq 1 ] && [ ! -x "./target/release/arenade" ]; then
     echo "Error: --no-build requiere target/release/arenade. Ejecuta sin --no-build para compilar." >&2
     exit 1
 fi
+# Protect every system installation from an incomplete fstab-generator run.
+# Keep --user-only free of privileged/system changes.
+if [ "$USER_ONLY" -eq 0 ]; then
+    echo "=== Preparando remontaje de / para el arranque ==="
+    # Start first: / may still be read-only, so /etc cannot be updated yet.
+    sudo systemctl start systemd-remount-fs.service
+    case "$(findmnt -n -o OPTIONS /)" in
+        rw|rw,*|*,rw|*,rw,*) ;;
+        *)
+            echo "Error: / sigue en solo lectura; no se puede instalar ArenaDE. Revisá journalctl -b -u systemd-remount-fs.service." >&2
+            exit 1
+            ;;
+    esac
+    # Persistent Requires + the service's Before=local-fs.target ensure that a
+    # failed remount prevents normal local-fs startup (OnFailure=emergency.target).
+    # add-requires is idempotent and does not alter the distribution's unit.
+    sudo systemctl add-requires local-fs.target systemd-remount-fs.service
+    sudo systemctl daemon-reload
+    sudo systemctl is-active --quiet systemd-remount-fs.service
+fi
+
 run_limited() {
     systemd-run --user --scope --quiet -p CPUQuota=50% -p CPUWeight=1 \
         nice -n 19 env CARGO_BUILD_JOBS=1 CMAKE_BUILD_PARALLEL_LEVEL=1 "$@"

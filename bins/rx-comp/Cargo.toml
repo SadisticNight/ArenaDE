@@ -1,0 +1,11 @@
+[package]
+name = "rx-comp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core-arena.workspace = true
+core-comp.workspace = true
+rustix = { workspace = true, features = ["net", "process"] }
+smithay = { version = "0.7.1", default-features = false, features = ["wayland_frontend", "desktop", "backend_winit", "renderer_gl"] }
